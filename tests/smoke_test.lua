@@ -53,6 +53,21 @@ plate.arrowL, plate.arrows = nil, nil
 plateAt(30)
 check("back when they're gone", orbX() == before, orbX())
 
+-- A piece that appears after the layout (the health % or threat % beside the bar in a fight) is
+-- measured: the orb steps past how far it really reaches.
+local function box(l, r, b, t)
+    return { IsVisible = function() return true end, GetLeft = function() return l end,
+        GetRight = function() return r end, GetBottom = function() return b end, GetTop = function() return t end }
+end
+plate._parts = { health = box(100, 300, 50, 62), percent = box(70, 96, 50, 62) }
+plateAt(30)
+check("orb past a measured piece", orbX() == before - 30, orbX())
+plate._parts.percent = box(70, 96, 70, 80)   -- above the bar: not in the way
+plateAt(30)
+check("pieces above the bar don't count", orbX() == before, orbX())
+plate._parts = nil
+plateAt(30)
+
 -- Tooltip.
 local rows
 local lines = { Row = function(l, v) rows[#rows + 1] = l .. ": " .. v end }

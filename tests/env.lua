@@ -91,6 +91,7 @@ DaylightUI = {
                 LABEL = { 0.8, 0.7, 0.5 }, TEXT = { 0.9, 0.9, 0.9 } }
         end,
         Attach = function(f) Env.holders[f] = Env.holders[f] or frame(); return Env.holders[f] end,
+        GetPart = function(f, key) local parts = rawget(f, "_parts"); return parts and parts[key] or nil end,
         For = function()
             return {
                 On = function(ev, fn) Env.handlers[ev] = fn end,

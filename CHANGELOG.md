@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.1-alpha] - 2026-12-22
+
+- **Fixed:** the nameplate orb or swords could sit over Daylight UI's own pieces beside the bar,
+  such as the health % or threat % that appear in a fight. The marker now measures what's showing
+  on its side (health and threat %, level, raid marker, quest mark, elite dragon, target arrow) and
+  steps past it.
+
 ## [0.1.0-alpha] - 2026-12-22
 
 First release.

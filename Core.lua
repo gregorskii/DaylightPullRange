@@ -285,22 +285,53 @@ local ORB_ALPHA = 0.75
 
 local function IsRound(style) return style == "dot" or style == "orb" end
 
--- How far Daylight UI's own pieces reach out from the bar on one side (the raid marker, quest
--- mark, class icon, elite dragon...), plus its target arrow there when that's showing, so the
--- marker sits past all of them. Daylight UI's nameplates keep these on the plate for their own
--- target arrows (arrowL / arrowR / arrowUp); not a published API, so read with care and treated
--- as 0 when it isn't there.
+-- How far Daylight UI's own pieces reach out from the bar on one side, so the marker sits past
+-- all of them. Two readings, the larger wins:
+--   * the room Daylight UI's layout keeps on the plate for its target arrows (arrowL / arrowR /
+--     arrowUp), plus the target arrow itself while it shows;
+--   * each piece showing now, level with the bar, measured: some only appear after the layout
+--     (the threat % in a fight).
+-- Neither is a published API (the plate's fields), so all of it is read with care and counts as
+-- 0 when it isn't there.
 local SIDE_KEY = { left = "arrowL", right = "arrowR", top = "arrowUp" }
-local function SideRoom(frame, side)
+local PIECES = { "threatPct", "percent", "level", "marker", "quest", "questArt", "questCount", "dragon",
+    "dotSkull", "execIcon", "mobTarget" }
+
+local function Piece(frame, key)
+    local ok, part = pcall(API.GetPart, frame, key)
+    if ok and type(part) == "table" then return part end
+    local raw = rawget(frame, key)
+    return type(raw) == "table" and raw or nil
+end
+
+local function Measured(frame, bar, side)
+    local hl, hr, hb, ht = bar:GetLeft(), bar:GetRight(), bar:GetBottom(), bar:GetTop()
+    if not (hl and hr and hb and ht) then return 0 end
+    local reach = 0
+    for _, key in ipairs(PIECES) do
+        local r = Piece(frame, key)
+        if r and r.IsVisible and r:IsVisible() then
+            local l, rr, b, t = r:GetLeft(), r:GetRight(), r:GetBottom(), r:GetTop()
+            if l and rr and b and t and t > hb and b < ht then   -- level with the bar
+                if side == "left" and l < hl then reach = math.max(reach, hl - l)
+                elseif side == "right" and rr > hr then reach = math.max(reach, rr - hr) end
+            end
+        end
+    end
+    return reach
+end
+
+local function SideRoom(frame, side, bar)
     local ok, room = pcall(function()
         local used = tonumber(rawget(frame, SIDE_KEY[side] or "arrowL")) or 0
+        if bar and side ~= "top" then used = math.max(used, Measured(frame, bar, side)) end
         local arrows = rawget(frame, "arrows")
         local a = type(arrows) == "table" and arrows[side] or nil
         if a and a.IsShown and a:IsShown() then
             local w = side == "top" and a:GetHeight() or a:GetWidth()
             used = used + (tonumber(w) or 0) + 4
         end
-        return used
+        return floor(used + 0.5)
     end)
     return ok and room or 0
 end
@@ -324,7 +355,7 @@ local function Layout(frame, m)
         m.glow:SetSize(size * GLOW_SCALE, size * GLOW_SCALE)
         local side = Get("plateSide")
         -- Clear of the plate's border and the orb's glow, and past Daylight UI's own pieces.
-        local room = SideRoom(frame, side)
+        local room = SideRoom(frame, side, ok and bar or nil)
         m.room = room
         local gap = (style == "orb" and 10 or 6) + room
         if side == "right" then
@@ -420,8 +451,9 @@ end
 local function UpdatePlate(frame, unit)
     -- A quest mark or the target arrows came or went: step around them.
     local m0 = marks[frame]
-    if m0 and IsRound(Get("plateStyle")) and SideRoom(frame, Get("plateSide")) ~= m0.room then
-        Layout(frame, m0)
+    if m0 and IsRound(Get("plateStyle")) then
+        local okBar, bar = pcall(API.GetPart, frame, "health")
+        if SideRoom(frame, Get("plateSide"), okBar and bar or nil) ~= m0.room then Layout(frame, m0) end
     end
     local state, radius, minD, maxD, est, _, aggressive, short, fighting = Read(unit)
     if not state
