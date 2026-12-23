@@ -1,0 +1,18 @@
+## Interface: 16001
+## Title: Pull Range (DaylightUI Plugin)
+## Notes: How close you can get before a mob pulls: a marker and the distance on every enemy nameplate, a Nearby window of the mobs you're closest to pulling, and an aggro line on mob tooltips.
+## Author: gregorskii
+## Version: @project-version@
+## Dependencies: DaylightUI
+## OptionalDeps: DaylightUI_Nameplates, DaylightUI_Tooltip, AggroRange
+## SavedVariables: DaylightPullRangeDB
+## IconTexture: Interface\AddOns\DaylightPullRange\media\icon.png
+## X-License: GPL-3.0-only
+## X-Website: https://github.com/gregorskii/DaylightPullRange
+## Category: DaylightUI Plugins
+## Group: DaylightPullRange
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibRangeCheck-3.0\LibRangeCheck-3.0.lua
+Core.lua

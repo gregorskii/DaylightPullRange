@@ -1,0 +1,957 @@
+-- Pull Range (DaylightUI Plugin)
+--
+-- How close you can get before a mob pulls, in the Daylight UI look:
+--   * a marker and the distance on each enemy nameplate Daylight UI draws;
+--   * an aggro radius and distance line on mob tooltips (Rich and Simple);
+--   * a settings page in Daylight UI's options window.
+-- Standalone: the range bracket comes from LibRangeCheck-3.0 (bundled in Libs), the aggro radius
+-- from the Classic rules. AggroRange isn't needed; when it's installed too, "Hide AggroRange's
+-- own orbs" turns its nameplate orbs off while these markers show, and gives them back after.
+--
+-- The game only measures range to a mob it has a unit for (target, mouseover, focus, a visible
+-- nameplate), and only as a bracket ("~25-28 yds"), so a mob shows here once its nameplate does.
+
+local ADDON = ...
+
+local TAG = "|cffe06c5aPull Range (DaylightUI Plugin):|r "
+local function Say(text) print(TAG .. text) end
+
+-- In a fight the game can hand an addon "secret" values (a unit's level, whether it's targeting
+-- you...) that can't be tested or used in math: touching one errors and taints. Every game value
+-- read here goes through these, so a secret one counts as unknown (false / nil).
+local issecretvalue = _G.issecretvalue
+local function Secret(v) return issecretvalue ~= nil and issecretvalue(v) end
+local function PlainBool(v) if Secret(v) then return false end return v and true or false end
+local function PlainNumber(v) if type(v) == "number" and not Secret(v) then return v end return nil end
+local function PlainString(v) if type(v) == "string" and not Secret(v) then return v end return nil end
+local function Wrap(fn, plain)
+    if type(fn) ~= "function" then return function() return nil end end
+    return function(...) return plain((fn(...))) end
+end
+local UnitExists = Wrap(_G.UnitExists, PlainBool)
+local UnitIsDeadOrGhost = Wrap(_G.UnitIsDeadOrGhost, PlainBool)
+local UnitIsPlayer = Wrap(_G.UnitIsPlayer, PlainBool)
+local UnitPlayerControlled = Wrap(_G.UnitPlayerControlled, PlainBool)
+local UnitCanAttack = Wrap(_G.UnitCanAttack, PlainBool)
+local UnitAffectingCombat = Wrap(_G.UnitAffectingCombat, PlainBool)
+local UnitIsUnit = Wrap(_G.UnitIsUnit, PlainBool)
+local UnitInParty = Wrap(_G.UnitInParty, PlainBool)
+local UnitInRaid = Wrap(_G.UnitInRaid, PlainNumber)
+local UnitThreatSituation = Wrap(_G.UnitThreatSituation, PlainNumber)
+local UnitReaction = Wrap(_G.UnitReaction, PlainNumber)
+local UnitLevel = Wrap(_G.UnitLevel, PlainNumber)
+local UnitClassification = Wrap(_G.UnitClassification, PlainString)
+local UnitName = Wrap(_G.UnitName, PlainString)
+local UnitDebuff = Wrap(_G.UnitDebuff, PlainString)
+local IsResting = Wrap(_G.IsResting, PlainBool)
+local IsMounted = Wrap(_G.IsMounted, PlainBool)
+local IsStealthed = Wrap(_G.IsStealthed, PlainBool)
+
+local DUI = _G.DaylightUI
+local API = type(DUI) == "table" and DUI.API
+if type(API) ~= "table" then
+    Say("Daylight UI's API isn't there (DaylightUI " .. tostring(type(DUI)) .. "), so this plugin stays off.")
+    return
+end
+if API.major ~= 1 then
+    Say("needs Daylight UI's API 1.x, found " .. tostring(API.major) .. "." .. tostring(API.minor) .. "; staying off.")
+    return
+end
+
+-- LibRangeCheck-3.0 is bundled (Libs); LibStub hands over the newest copy any addon loaded.
+local LibStub = _G.LibStub
+if not (LibStub and LibStub("LibRangeCheck-3.0", true)) then
+    Say("LibRangeCheck-3.0 isn't loaded (it should come in this plugin's Libs folder), so this plugin stays off.")
+    return
+end
+
+local floor, sin, pcall, type, pairs, next = math.floor, math.sin, pcall, type, pairs, next
+
+local DEFAULTS = {
+    plates = true,          -- a marker on enemy nameplates
+    plateStyle = "orb",     -- "orb" | "dot" | "bar"
+    plateSide = "left",     -- the dot's side: "left" | "right" | "top"
+    plateSize = 14,         -- the orb's or dot's size, px
+    plateText = true,       -- the range bracket as text beside the marker ("25-28")
+    hideSafe = false,       -- only caution and danger show
+    hideNeutral = true,     -- yellow mobs never attack first: no marker
+    pulse = true,           -- the danger marker breathes
+    palette = "daylight",   -- "daylight" (Daylight UI's good / warn / bad) | "aggrorange" (its own, colorblind aware)
+    replaceOrbs = true,     -- AggroRange's own nameplate orbs off while ours show (if installed)
+    inCombat = true,        -- keep showing while you're in a fight
+    inRested = false,       -- show in cities and inns
+    mountedBuffer = true,   -- 5 yd more warning while mounted
+    cautionBuffer = 4,      -- yellow starts this many yards outside the aggro radius
+    tooltip = true,         -- aggro radius and distance on mob tooltips
+    radar = true,           -- the Nearby window: the mobs you're closest to pulling
+    radarCount = 5,         -- its rows
+    radarHideEmpty = true,  -- hidden while no unpulled mob is in sight
+    sound = false,          -- a sound when you step inside an unpulled mob's aggro radius
+    soundKind = "warning",  -- "warning" | "ping"
+    combatIcon = true,      -- crossed swords in place of the marker on a mob in a fight
+}
+
+-- Account-wide, outside Daylight UI's profiles: whether we turned AggroRange's orbs off, so we
+-- only ever give back what we took. The saved file loads after this file runs (and can hold nil),
+-- so it's read through DB(), never kept in a local.
+local function DB()
+    if type(DaylightPullRangeDB) ~= "table" then DaylightPullRangeDB = {} end
+    return DaylightPullRangeDB
+end
+
+-- Called directly, not through pcall: Daylight UI works out which addon is registering from the
+-- call stack, and a pcall in between would hide it.
+local plugin = DUI:RegisterPlugin(ADDON, {
+    needs = { 1, 26 },   -- 1.22: a settings button on our mover; 1.26: me.SetSetting
+    formerly = "DaylightAggroRange",   -- its first folder name: the Nearby window's spot carries over
+    color = "e06c5a",
+    icon = "Interface\\AddOns\\" .. ADDON .. "\\media\\icon.png",
+    short = "Aggro",
+    blurb = "How close you can get before a mob pulls, on Daylight UI's nameplates and tooltips.",
+})
+if not plugin then
+    Say("Daylight UI didn't take the plugin.")
+    return
+end
+if plugin.off then Say("Daylight UI switched the plugin off: " .. tostring(plugin.why)) end
+
+local me = API.For(ADDON)
+
+local function Get(key)
+    local ok, v = pcall(API.GetSetting, ADDON, key)
+    if ok and v ~= nil then return v end
+    return DEFAULTS[key]
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The reading
+-- ---------------------------------------------------------------------------------------------
+
+-- Paused in a fight (unless "In combat" is on) and while resting (unless "In cities" is on).
+local function Paused()
+    if not Get("inCombat") and UnitAffectingCombat("player") then return true end
+    if not Get("inRested") and IsResting() then return true end
+    return false
+end
+
+local LRC = LibStub("LibRangeCheck-3.0", true)
+
+-- minDist, maxDist, estDist, text; nil when the game gives no bracket.
+local function Range(unit)
+    local ok, mn, mx = pcall(LRC.GetRange, LRC, unit)
+    if not ok then return nil end
+    mn, mx = PlainNumber(mn), PlainNumber(mx)
+    if mn == nil and mx == nil then return nil end
+    mn, mx = mn or 0, mx or 100
+    if mx >= 100 then return mn, mx, mn, (">%d yds"):format(mn), mn .. "+" end
+    return mn, mx, (mn + mx) / 2, ("~%d-%d yds"):format(mn, mx), mn .. "-" .. mx
+end
+
+local SOOTHE = GetSpellInfo and GetSpellInfo(453)   -- Mind Soothe
+
+local function Soothed(unit)
+    if not SOOTHE then return false end
+    for i = 1, 40 do
+        local name = UnitDebuff(unit, i)
+        if not name then return false end
+        if name == SOOTHE then return true end
+    end
+    return false
+end
+
+-- The Classic aggro radius: 20 yd at even level, +1.5 per level above you (to 45), -1 per level
+-- below (to 5); 30 for a boss; Mind Soothe takes 10 off; stealth cuts it to about 40%.
+local function Radius(unit)
+    local me_, lv = UnitLevel("player") or 1, UnitLevel(unit)
+    local r
+    if not lv or lv <= 0 then r = 30
+    else
+        local d = lv - me_
+        r = d > 0 and math.min(45, 20 + d * 1.5) or math.max(5, 20 + d)
+    end
+    if Soothed(unit) then r = math.max(5, r - 10) end
+    if IsStealthed() then r = math.max(3, r * 0.4) end
+    return r
+end
+
+-- SAFE / CAUTION / DANGER: red once the whole bracket is inside the radius (or nearly), yellow
+-- when the bracket crosses it or comes within the caution margin.
+-- The radius that counts right now: 5 yd more while mounted, when that's on.
+local function EffRadius(r)
+    if Get("mountedBuffer") and IsMounted() then return r + 5 end
+    return r
+end
+
+local function Safety(r, mn, mx, est, aggressive)
+    if not aggressive then return "SAFE" end
+    r = EffRadius(r)
+    if mx <= r or (est <= r - 2 and mx <= r + 3) then return "DANGER" end
+    local buf = tonumber(Get("cautionBuffer")) or DEFAULTS.cautionBuffer
+    if (mn <= r and mx >= r) or mn <= r + buf or est <= r + buf then return "CAUTION" end
+    return "SAFE"
+end
+
+-- Whether a mob in a fight is fighting us: we're on its threat list, or it's targeting us, our
+-- pet or someone in our group.
+local function OnUs(unit)
+    if UnitThreatSituation("player", unit) ~= nil then return true end
+    local t = unit .. "target"
+    if not UnitExists(t) then return false end
+    return UnitIsUnit(t, "player") or UnitIsUnit(t, "pet") or UnitInParty(t) or UnitInRaid(t) ~= nil
+end
+
+-- state, radius, minDist, maxDist, estDist, distText, aggressive, shortText, fighting; nil when
+-- there is nothing to say.
+local function ReadNow(unit)
+    if not UnitExists(unit) or UnitIsDeadOrGhost(unit) or UnitIsPlayer(unit)
+        or UnitPlayerControlled(unit) or not UnitCanAttack("player", unit) then return nil end
+    local fighting = UnitAffectingCombat(unit)
+    local reaction = UnitReaction(unit, "player")
+    local aggressive = reaction == nil or reaction <= 2
+    local radius = Radius(unit)
+    local minD, maxD, est, text, short = Range(unit)
+    if not minD then return nil end
+    -- A mob in a fight: red when it's on you, your pet or your group; grey ("BUSY") when it's
+    -- someone else's, since a mob already fighting won't come for you just for walking past.
+    local state
+    if fighting then
+        state = OnUs(unit) and "DANGER" or "BUSY"
+    else
+        state = Safety(radius, minD, maxD, est, aggressive)
+    end
+    return state, radius, minD, maxD, est, text, aggressive or fighting, short, fighting
+end
+
+-- The plates, the Nearby window and the tooltip all read the same units each tick: one reading
+-- per unit per tick, shared.
+local READ_FOR = 0.1
+local memo = {}
+local function Read(unit)
+    local now = GetTime()
+    local m = memo[unit]
+    if m and now - m.at < READ_FOR then
+        return m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9]
+    end
+    m = m or {}
+    memo[unit] = m
+    m.at = now
+    m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9] = ReadNow(unit)
+    return m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9]
+end
+
+-- Bright traffic lights, and a colorblind set (blue / gold / magenta).
+local BRIGHT = { SAFE = { 0.10, 0.95, 0.20 }, CAUTION = { 1, 0.55, 0 }, DANGER = { 1, 0.06, 0.06 } }
+local COLORBLIND = { SAFE = { 0.12, 0.65, 1 }, CAUTION = { 1, 0.88, 0.10 }, DANGER = { 0.95, 0.10, 0.65 } }
+
+local FALLBACK = { SAFE = { 0.3, 0.85, 0.4 }, CAUTION = { 1, 0.7, 0.2 }, DANGER = { 1, 0.25, 0.2 } }
+local GREY = { 0.55, 0.55, 0.6 }   -- BUSY: fighting someone else
+
+local function StateColor(state, radius, minD, maxD, est)
+    if state == "BUSY" then
+        local off = Get("palette") == "daylight" and API.Colors().OFF or GREY
+        return off[1], off[2], off[3]
+    end
+    local set = (Get("palette") == "bright" and BRIGHT) or (Get("palette") == "colorblind" and COLORBLIND)
+    if set then
+        local t = set[state] or set.SAFE
+        return t[1], t[2], t[3]
+    end
+    local c = API.Colors()
+    local t = (state == "DANGER" and c.BAD) or (state == "CAUTION" and c.WARN) or c.GOOD
+    t = t or FALLBACK[state] or FALLBACK.SAFE
+    return t[1], t[2], t[3]
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Nameplate markers
+-- ---------------------------------------------------------------------------------------------
+
+local CIRCLE = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
+local TICK = 0.2
+
+local plates = {}    -- Daylight UI's nameplate frame -> its unit ("nameplate3"), live ones only
+local previews = {}  -- sample plates in test mode / the options preview -> true
+local marks = {}     -- frame -> our texture, made once on its holder
+
+local function PlatesWanted()
+    return Get("plates") and API.IsModuleEnabled("Nameplates")
+end
+
+-- The orb: a see-through disc in the state color with Daylight UI's soft glow behind it (the glow
+-- is what breathes in danger).
+local DUI_MEDIA = "Interface\\AddOns\\DaylightUI\\Media\\"
+local GLOW_SCALE = 2.4
+local ORB_ALPHA = 0.75
+
+local function IsRound(style) return style == "dot" or style == "orb" end
+
+-- How far Daylight UI's own pieces reach out from the bar on one side (the raid marker, quest
+-- mark, class icon, elite dragon...), plus its target arrow there when that's showing, so the
+-- marker sits past all of them. Daylight UI's nameplates keep these on the plate for their own
+-- target arrows (arrowL / arrowR / arrowUp); not a published API, so read with care and treated
+-- as 0 when it isn't there.
+local SIDE_KEY = { left = "arrowL", right = "arrowR", top = "arrowUp" }
+local function SideRoom(frame, side)
+    local ok, room = pcall(function()
+        local used = tonumber(rawget(frame, SIDE_KEY[side] or "arrowL")) or 0
+        local arrows = rawget(frame, "arrows")
+        local a = type(arrows) == "table" and arrows[side] or nil
+        if a and a.IsShown and a:IsShown() then
+            local w = side == "top" and a:GetHeight() or a:GetWidth()
+            used = used + (tonumber(w) or 0) + 4
+        end
+        return used
+    end)
+    return ok and room or 0
+end
+
+local function Layout(frame, m)
+    -- Placed against the health bar: the plate's own frame can be much smaller than what's drawn.
+    local ok, bar = pcall(API.GetPart, frame, "health")
+    local holder = ok and bar or m.holder
+    local style = Get("plateStyle")
+    m:ClearAllPoints()
+    if not IsRound(style) then
+        if m.masked then m:RemoveMaskTexture(m.mask); m.masked = false end
+        m:SetHeight(2)
+        m:SetPoint("TOPLEFT", holder, "BOTTOMLEFT", 0, -2)
+        m:SetPoint("TOPRIGHT", holder, "BOTTOMRIGHT", 0, -2)
+    else
+        if not m.masked then m:AddMaskTexture(m.mask); m.masked = true end
+        local size = tonumber(Get("plateSize")) or DEFAULTS.plateSize
+        m:SetSize(size, size)
+        m.swords:SetSize(size * 1.3, size * 1.3)
+        m.glow:SetSize(size * GLOW_SCALE, size * GLOW_SCALE)
+        local side = Get("plateSide")
+        -- Clear of the plate's border and the orb's glow, and past Daylight UI's own pieces.
+        local room = SideRoom(frame, side)
+        m.room = room
+        local gap = (style == "orb" and 10 or 6) + room
+        if side == "right" then
+            m:SetPoint("LEFT", holder, "RIGHT", gap, 0)
+        elseif side == "top" then
+            m:SetPoint("BOTTOM", holder, "TOP", 0, gap)
+        else
+            m:SetPoint("RIGHT", holder, "LEFT", -gap, 0)
+        end
+    end
+    m.isOrb = style == "orb"
+    -- The range text sits past the marker, on its outer side (under the middle for the bar).
+    local t = m.text
+    t:ClearAllPoints()
+    local pad = m.isOrb and 4 or 3
+    if not IsRound(style) then
+        t:SetPoint("TOP", m, "BOTTOM", 0, -1)
+    elseif Get("plateSide") == "right" or Get("plateSide") == "top" then
+        t:SetPoint("LEFT", m, "RIGHT", pad, 0); t:SetJustifyH("LEFT")
+    else
+        t:SetPoint("RIGHT", m, "LEFT", -pad, 0); t:SetJustifyH("RIGHT")
+    end
+    m.style = nil
+end
+
+local function TextFont(t)
+    local ok, font = pcall(API.Font)
+    t:SetFont(ok and font or STANDARD_TEXT_FONT, 10, "OUTLINE")
+end
+
+local function Mark(frame)
+    local m = marks[frame]
+    if m then return m end
+    local holder = API.Attach(frame)
+    if not holder then return nil end
+    m = holder:CreateTexture(nil, "OVERLAY", nil, 4)
+    m.holder = holder
+    m.mask = holder:CreateMaskTexture()
+    m.mask:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    m.mask:SetAllPoints(m)
+    m.masked = false
+    m.glow = holder:CreateTexture(nil, "OVERLAY", nil, 3)
+    m.glow:SetTexture(DUI_MEDIA .. "glow.png")
+    m.glow:SetBlendMode("ADD")
+    m.glow:SetPoint("CENTER", m, "CENTER")
+    -- Daylight UI's own combat mark (its unit frames' crossed swords).
+    m.swords = holder:CreateTexture(nil, "OVERLAY", nil, 7)
+    m.swords:SetTexture(DUI_MEDIA .. "status-combat.png")
+    m.swords:SetPoint("CENTER", m, "CENTER")
+    m.swords:Hide()
+    m.text = holder:CreateFontString(nil, "OVERLAY")
+    TextFont(m.text)
+    m.text:Hide()
+    m:Hide(); m.glow:Hide()
+    marks[frame] = m
+    Layout(frame, m)
+    return m
+end
+
+local function HideMark(frame)
+    local m = marks[frame]
+    if m then
+        m:Hide(); m.text:Hide(); m.glow:Hide(); m.swords:Hide()
+        m.state = nil; m.pulsing = false
+    end
+end
+
+local function Paint(frame, m, state, short, fighting, r, g, b)
+    if m.state ~= state or m.r ~= r or m.g ~= g or m.b ~= b then
+        m:SetColorTexture(r, g, b, 1)
+        m.glow:SetVertexColor(r, g, b)
+        m.swords:SetVertexColor(r, g, b)
+        m.state, m.r, m.g, m.b = state, r, g, b
+    end
+    -- In a fight the swords take the marker's place (the line style keeps its line).
+    local swords = fighting and Get("combatIcon") and IsRound(Get("plateStyle"))
+    m.pulsing = state == "DANGER" and not fighting and Get("pulse")
+    m:SetAlpha(m.isOrb and ORB_ALPHA or 1)
+    if not m.pulsing then m.glow:SetAlpha(fighting and 0.45 or 0.7) end
+    m:SetShown(not swords)
+    m.swords:SetShown(swords)
+    local orb = m.isOrb and not swords
+    m.glow:SetShown(m.isOrb and (orb or state == "DANGER"))
+    if Get("plateText") and short then
+        if m.short ~= short then m.text:SetText(short); m.short = short end
+        m.text:SetTextColor(r, g, b)
+        m.text:Show()
+    else
+        m.text:Hide()
+    end
+end
+
+local function UpdatePlate(frame, unit)
+    -- A quest mark or the target arrows came or went: step around them.
+    local m0 = marks[frame]
+    if m0 and IsRound(Get("plateStyle")) and SideRoom(frame, Get("plateSide")) ~= m0.room then
+        Layout(frame, m0)
+    end
+    local state, radius, minD, maxD, est, _, aggressive, short, fighting = Read(unit)
+    if not state
+        or (not aggressive and Get("hideNeutral"))
+        or ((state == "SAFE" or state == "BUSY") and Get("hideSafe")) then
+        HideMark(frame)
+        return
+    end
+    local m = Mark(frame)
+    if m then Paint(frame, m, state, short, fighting, StateColor(state, radius, minD, maxD, est)) end
+end
+
+local function PaintPreview(frame)
+    local m = Mark(frame)
+    if not m then return end
+    if not PlatesWanted() then m:Hide(); return end
+    Paint(frame, m, "CAUTION", "22-25", false, StateColor("CAUTION", 20, 22, 25, 23))
+end
+
+local driver = CreateFrame("Frame")
+driver:Hide()
+local elapsed, clock = 0, 0
+
+local function UpdateAll()
+    if not PlatesWanted() or Paused() then
+        for frame in pairs(plates) do HideMark(frame) end
+        return
+    end
+    for frame, unit in pairs(plates) do UpdatePlate(frame, unit) end
+end
+
+driver:SetScript("OnUpdate", function(_, dt)
+    clock = clock + dt
+    elapsed = elapsed + dt
+    if elapsed >= TICK then
+        elapsed = 0
+        UpdateAll()
+    end
+    local a = 0.55 + 0.45 * sin(clock * 6)
+    for _, m in pairs(marks) do
+        if m.pulsing and m:IsShown() then
+            if m.isOrb then m.glow:SetAlpha(a) else m:SetAlpha(a) end
+        end
+    end
+end)
+
+local function Drive()
+    driver:SetShown(PlatesWanted() and next(plates) ~= nil)
+    if not driver:IsShown() then
+        for frame in pairs(plates) do HideMark(frame) end
+    end
+end
+
+local function Track(kind, frame, unit, isPreview)
+    if kind ~= "nameplate" then return end
+    if isPreview then
+        previews[frame] = true
+        PaintPreview(frame)
+        return
+    end
+    if type(unit) == "string" then
+        plates[frame] = unit
+        UpdatePlate(frame, unit)
+    else
+        plates[frame] = nil
+        HideMark(frame)
+    end
+    Drive()
+end
+
+me.On("FrameMade", Track)
+me.On("FrameUnitChanged", Track)
+me.On("FrameRemoved", function(kind, frame, _, isPreview)
+    if kind ~= "nameplate" then return end
+    if isPreview then previews[frame] = nil end
+    plates[frame] = nil
+    HideMark(frame)
+    Drive()
+end)
+me.On("FrameStyled", function(kind, frame)
+    if kind ~= "nameplate" or not marks[frame] then return end
+    Layout(frame, marks[frame])
+    if previews[frame] then PaintPreview(frame) end
+end)
+me.On("StyleChanged", function()
+    for _, m in pairs(marks) do m.state = nil; TextFont(m.text) end
+end)
+
+-- ---------------------------------------------------------------------------------------------
+-- AggroRange's own orbs: one marker per plate
+-- ---------------------------------------------------------------------------------------------
+
+local function ApplyOrbsChoice()
+    local db = AggroRangeDB
+    if type(db) ~= "table" then return end
+    local ours = PlatesWanted() and Get("replaceOrbs")
+    if ours then
+        if db.showNameplateOrbs ~= false then
+            db.showNameplateOrbs = false   -- AggroRange checks this on every orb update
+            DB().hidOrbs = true
+        end
+    elseif DB().hidOrbs then
+        DB().hidOrbs = nil
+        db.showNameplateOrbs = true
+    end
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- The Nearby window: the unpulled mobs you're closest to pulling, for creeping through a dungeon.
+-- Sorted by yards to spare (the near end of the range bracket minus the aggro radius, so it errs
+-- safe), not by distance: an elite pack at 30 yd can be closer to pulling than a grey at 15.
+-- Mobs already fighting you are left out (counted in the header): what matters mid-fight is the
+-- pack you might add. Any visible enemy nameplate counts, Daylight UI's or not.
+-- ---------------------------------------------------------------------------------------------
+
+local ROW_H, RADAR_W, PAD, HEAD_H = 18, 290, 8, 18
+local RADAR_SPOT = { "TOPRIGHT", UIParent, "TOPRIGHT", -260, -260 }   -- top pinned: folding keeps the header put
+local radar = CreateFrame("Frame", "DaylightPullRangeNearby", UIParent)
+radar:SetSize(RADAR_W, PAD * 2 + HEAD_H + ROW_H)
+radar:SetPoint(RADAR_SPOT[1], RADAR_SPOT[2], RADAR_SPOT[3], RADAR_SPOT[4], RADAR_SPOT[5])
+radar:SetFrameStrata("MEDIUM")
+radar:SetClampedToScreen(true)
+radar:Hide()
+pcall(API.Skin, radar, { window = true })
+local skinnedH = radar:GetHeight()
+
+-- The header folds the window: a click anywhere on it. Folded, it still says the one thing that
+-- matters (the closest mob's yards to spare) and how many are on you.
+local function Folded() return DB().radarFolded == true end
+
+local head = CreateFrame("Button", nil, radar)
+head:SetPoint("TOPLEFT", 0, 0)
+head:SetPoint("TOPRIGHT", 0, 0)
+head:SetHeight(PAD + HEAD_H)
+head:RegisterForClicks("LeftButtonUp")
+local chevron = head:CreateTexture(nil, "ARTWORK")
+chevron:SetTexture(DUI_MEDIA .. "ui-chevron.png")
+chevron:SetSize(10, 10)
+chevron:SetPoint("TOPRIGHT", -PAD, -PAD - 2)
+local title = API.Text(head, "small", "LEFT")
+title:SetPoint("TOPLEFT", PAD, -PAD)
+title:SetText("Nearby")
+local summary = API.Text(head, "small", "LEFT")
+summary:SetPoint("LEFT", title, "RIGHT", 6, 0)
+local fightText = API.Text(head, "small", "RIGHT")
+fightText:SetPoint("RIGHT", chevron, "LEFT", -6, 0)
+
+local function PaintChevron(over)
+    local r, g, b
+    if over then r, g, b = API.Accent() else local c = API.Colors().LABEL; r, g, b = c[1], c[2], c[3] end
+    chevron:SetVertexColor(r, g, b)
+    chevron:SetRotation(Folded() and math.pi / 2 or 0)   -- down open, right folded
+end
+head:SetScript("OnEnter", function() PaintChevron(true) end)
+head:SetScript("OnLeave", function() PaintChevron(false) end)
+local emptyText = API.Text(radar, "small", "LEFT")
+emptyText:SetPoint("TOPLEFT", PAD, -(PAD + HEAD_H))
+emptyText:SetText("No mobs close by")
+
+local rows = {}
+local function Row(i)
+    local r = rows[i]
+    if r then return r end
+    r = CreateFrame("Frame", nil, radar)
+    r:SetHeight(ROW_H)
+    r:SetPoint("TOPLEFT", radar, "TOPLEFT", PAD, -(PAD + HEAD_H + (i - 1) * ROW_H))
+    r:SetPoint("RIGHT", radar, "RIGHT", -PAD, 0)
+    r.dot = r:CreateTexture(nil, "ARTWORK")
+    r.dot:SetSize(10, 10)
+    r.dot:SetPoint("LEFT", 2, 0)
+    r.mask = r:CreateMaskTexture()
+    r.mask:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    r.mask:SetAllPoints(r.dot)
+    r.dot:AddMaskTexture(r.mask)
+    r.dot:SetAlpha(ORB_ALPHA)
+    r.swords = r:CreateTexture(nil, "ARTWORK")
+    r.swords:SetTexture(DUI_MEDIA .. "status-combat.png")
+    r.swords:SetSize(14, 14)
+    r.swords:SetPoint("CENTER", r.dot, "CENTER")
+    r.swords:Hide()
+    r.gap = API.Text(r, "small", "RIGHT")
+    r.gap:SetPoint("RIGHT", 0, 0)
+    r.gap:SetWidth(56)
+    -- Level and name apart: in a dungeon the game hides unit names from addons. A hidden name can
+    -- still be shown (handed straight to SetText) but never joined to other text.
+    r.level = API.Text(r, "small", "LEFT")
+    r.level:SetPoint("LEFT", r.dot, "RIGHT", 6, 0)
+    r.level:SetWidth(30)
+    r.name = API.Text(r, "small", "LEFT")
+    r.name:SetPoint("LEFT", r.level, "RIGHT", 2, 0)
+    r.name:SetPoint("RIGHT", r.gap, "LEFT", -4, 0)
+    r.name:SetWordWrap(false)
+    rows[i] = r
+    return r
+end
+
+local function LevelText(unit)
+    local lv = UnitLevel(unit)
+    local cls = UnitClassification(unit)
+    if not lv or lv <= 0 or cls == "worldboss" then return "|cffff4040??|r" end
+    local c = GetQuestDifficultyColor and GetQuestDifficultyColor(lv)
+    local hex = c and ("%02x%02x%02x"):format(floor(c.r * 255), floor(c.g * 255), floor(c.b * 255)) or "ffffff"
+    local elite = (cls == "elite" or cls == "rareelite") and "+" or ""
+    return "|cff" .. hex .. lv .. elite .. "|r"
+end
+
+local seen, pool = {}, {}
+local function Gather()
+    local n, fightingUs = 0, 0
+    for i = 1, 40 do
+        local u = "nameplate" .. i
+        if UnitExists(u) then
+            local state, radius, minD, maxD, _, _, aggressive, short, fighting = Read(u)
+            if state and (fighting or aggressive or not Get("hideNeutral")) then
+                if fighting and state == "DANGER" then fightingUs = fightingUs + 1 end
+                n = n + 1
+                local e = pool[n] or {}
+                pool[n] = e
+                e.unit, e.state, e.aggressive, e.fighting, e.short = u, state, aggressive, fighting, short
+                e.gap = (aggressive and not fighting) and (minD - EffRadius(radius)) or math.huge
+                e.radius, e.minD = radius, minD
+                e.inside = aggressive and maxD <= EffRadius(radius)
+                seen[n] = e
+            end
+        end
+    end
+    for i = n + 1, #seen do seen[i] = nil end
+    -- The ones you could still pull first (fewest yards to spare), then the ones in the fight
+    -- (nearest first).
+    table.sort(seen, function(a, b)
+        if a.fighting ~= b.fighting then return not a.fighting end
+        if a.fighting then return a.minD < b.minD end
+        return a.gap < b.gap
+    end)
+    return n, fightingUs
+end
+
+local function Resize(shown)
+    local h = Folded() and (PAD * 2 + HEAD_H - 4) or (PAD * 2 + HEAD_H + math.max(1, shown) * ROW_H)
+    radar:SetHeight(h)
+    if h ~= skinnedH then pcall(API.Skin, radar, { window = true }); skinnedH = h end
+end
+
+-- The name as the game gives it, hidden or not: SetText may show a secret, nothing else may touch
+-- it. Without a name at all, the row still has its level and spare yards.
+local RawUnitName = _G.UnitName
+local function ShowName(fs, unit)
+    if not (RawUnitName and pcall(fs.SetText, fs, (RawUnitName(unit)))) then fs:SetText("") end
+end
+
+-- Sample rows while /dui unlock is on, so there's something to drag.
+local SAMPLE = {
+    { level = "|cffff802033+|r", name = "Defias Overseer", gap = "edge", state = "CAUTION" },
+    { level = "|cffffff0031|r", name = "Defias Taskmaster", gap = "+3 yd", state = "CAUTION" },
+    { level = "|cffffff0030|r", name = "Kobold Digger", gap = "+14 yd", state = "SAFE" },
+}
+
+local function Previewing()
+    local ok, on = pcall(me.IsPreviewing, "nearby")
+    return ok and on
+end
+
+local function PaintRadar(n, fightingUs, preview)
+    local C = API.Colors()
+    title:SetTextColor(C.LABEL[1], C.LABEL[2], C.LABEL[3])
+    PaintChevron(head:IsMouseOver())
+    local folded = Folded()
+    if preview then
+        fightText:SetText("2 in fight"); fightText:SetTextColor(C.BAD[1], C.BAD[2], C.BAD[3]); fightText:Show()
+        local cr, cg, cb = StateColor("CAUTION")
+        summary:SetText(folded and "edge" or ""); summary:SetTextColor(cr, cg, cb)
+        local shown = folded and 0 or #SAMPLE
+        for i = 1, shown do
+            local e, r = SAMPLE[i], Row(i)
+            local sr, sg, sb = StateColor(e.state)
+            r.dot:SetColorTexture(sr, sg, sb, 1)
+            r.dot:Show(); r.swords:Hide()
+            r.level:SetText(e.level); r.name:SetText(e.name)
+            r.name:SetTextColor(C.TEXT[1], C.TEXT[2], C.TEXT[3])
+            r.gap:SetText(e.gap); r.gap:SetTextColor(sr, sg, sb)
+            r:Show()
+        end
+        for i = shown + 1, #rows do rows[i]:Hide() end
+        emptyText:Hide()
+        Resize(#SAMPLE)
+        return
+    end
+    if fightingUs > 0 then
+        fightText:SetText(fightingUs .. " in fight")
+        fightText:SetTextColor(C.BAD[1], C.BAD[2], C.BAD[3])
+        fightText:Show()
+    else
+        fightText:Hide()
+    end
+    -- Folded: the closest mob's spare yards beside the title, no rows.
+    if folded and n > 0 then
+        local e = seen[1]
+        local cr, cg, cb = StateColor(e.state, e.radius, e.minD)
+        if e.fighting then
+            summary:SetText("")   -- nothing left to pull: the header's count says it
+        else
+            summary:SetText(not e.aggressive and "neutral" or e.gap <= 0 and (e.inside and "PULL" or "edge")
+                or ("+%d yd"):format(floor(e.gap)))
+        end
+        summary:SetTextColor(cr, cg, cb)
+    else
+        summary:SetText("")
+    end
+    local max = tonumber(Get("radarCount")) or DEFAULTS.radarCount
+    local shown = folded and 0 or math.min(n, max)
+    for i = 1, shown do
+        local e, r = seen[i], Row(i)
+        local cr, cg, cb = StateColor(e.state, e.radius, e.minD)
+        r.dot:SetColorTexture(cr, cg, cb, 1)
+        r.dot:SetShown(not e.fighting)
+        r.swords:SetVertexColor(cr, cg, cb)
+        r.swords:SetShown(e.fighting)
+        r.level:SetText(LevelText(e.unit))
+        ShowName(r.name, e.unit)
+        r.name:SetTextColor(C.TEXT[1], C.TEXT[2], C.TEXT[3])
+        if e.fighting then
+            r.gap:SetText(e.short and (e.short .. " yd") or "")   -- in the fight: just how far
+            r.gap:SetTextColor(cr, cg, cb)
+        elseif not e.aggressive then
+            r.gap:SetText("neutral")
+            r.gap:SetTextColor(C.OFF[1], C.OFF[2], C.OFF[3])
+        elseif e.gap <= 0 then
+            r.gap:SetText(e.inside and "PULL" or "edge")   -- edge: the bracket straddles the radius
+            r.gap:SetTextColor(cr, cg, cb)
+        else
+            r.gap:SetText(("+%d yd"):format(floor(e.gap)))
+            r.gap:SetTextColor(cr, cg, cb)
+        end
+        r:Show()
+    end
+    for i = shown + 1, #rows do rows[i]:Hide() end
+    emptyText:SetShown(shown == 0 and not folded)
+    emptyText:SetTextColor(C.OFF[1], C.OFF[2], C.OFF[3])
+    Resize(shown)
+end
+
+-- The alert: one sound when you step inside the aggro radius of an unpulled mob that wasn't red
+-- the tick before, at most every 2 seconds.
+local SOUNDS = { warning = 8959, ping = 3175 }   -- the raid warning horn, the map ping
+local ALERT_GAP = 2
+local red, lastAlert = {}, -ALERT_GAP
+local function CheckAlert(n)
+    local now, fresh, still = GetTime(), false, {}
+    for i = 1, n do
+        local e = seen[i]
+        if e.aggressive and not e.fighting and e.state == "DANGER" then
+            local key = e.unit .. (UnitName(e.unit) or "")
+            still[key] = true
+            if not red[key] then fresh = true end
+        end
+    end
+    red = still
+    if fresh and now - lastAlert >= ALERT_GAP then
+        lastAlert = now
+        pcall(PlaySound, SOUNDS[Get("soundKind")] or SOUNDS.warning, "Master")
+    end
+end
+
+local radarTick = CreateFrame("Frame")
+local radarElapsed = 0
+local function RadarUpdate()
+    local want, sound = Get("radar"), Get("sound")
+    if want and Previewing() then PaintRadar(0, 0, true); radar:Show(); return end
+    if Paused() or not (want or sound) then radar:Hide(); red = {}; return end
+    local n, fightingUs = Gather()
+    if sound then CheckAlert(n) end
+    if not want then radar:Hide(); return end
+    PaintRadar(n, fightingUs)
+    radar:SetShown(n > 0 or not Get("radarHideEmpty"))
+end
+radarTick:SetScript("OnUpdate", function(_, dt)
+    radarElapsed = radarElapsed + dt
+    if radarElapsed < TICK then return end
+    radarElapsed = 0
+    RadarUpdate()
+end)
+local function DriveRadar()
+    radarTick:SetShown((Get("radar") or Get("sound")) and true or false)
+    RadarUpdate()
+end
+
+head:SetScript("OnClick", function()
+    DB().radarFolded = not Folded() or nil
+    RadarUpdate()
+end)
+
+local okMover, moved = pcall(me.RegisterMover, radar, "nearby", "Pull Range: Nearby", RADAR_SPOT,
+    { page = ADDON .. ".main", setting = "radar" })
+if not okMover or moved == false then Say("couldn't give the Nearby window a handle in /dui unlock.") end
+me.On("UnlockChanged", function() RadarUpdate() end)
+
+-- ---------------------------------------------------------------------------------------------
+-- Tooltips
+-- ---------------------------------------------------------------------------------------------
+
+me.AddTooltipLines("unit", function(lines, data)
+    if not Get("tooltip") then return end
+    local unit = data and data.unit
+    if type(unit) ~= "string" then return end
+    local state, radius, minD, maxD, est, text, aggressive = Read(unit)
+    if not state then return end
+    if state == "BUSY" then
+        lines.Row("Aggro radius", "Busy fighting someone else", API.Colors().OFF)
+    elseif aggressive then
+        lines.Row("Aggro radius", ("%d yd"):format(floor(radius + 0.5)))
+    else
+        lines.Row("Aggro radius", "Neutral: won't attack first", API.Colors().OFF)
+    end
+    if type(text) == "string" then
+        local r, g, b = StateColor(state, radius, minD, maxD, est)
+        lines.Row("You're", text, { r, g, b })
+    end
+end)
+
+-- ---------------------------------------------------------------------------------------------
+-- Settings
+-- ---------------------------------------------------------------------------------------------
+
+local function platesOff(get) return not get("plates") end
+
+local function Refresh()
+    for frame, m in pairs(marks) do Layout(frame, m) end
+    for frame in pairs(previews) do PaintPreview(frame) end
+    ApplyOrbsChoice()
+    Drive()
+    UpdateAll()
+    DriveRadar()
+end
+
+DUI:RegisterModule(ADDON, {
+    plugin = ADDON,
+    label = "Pull Range",
+    defaults = DEFAULTS,
+    OnEnable = function()
+        ApplyOrbsChoice()
+        Drive()
+        DriveRadar()
+    end,
+    OnSettingChanged = function() Refresh() end,
+    options = { pages = {
+        { id = "main", label = "Pull Range",
+          desc = "How close you can get to a mob before it attacks.",
+          groups = {
+            { label = "Nameplates", switch = "plates", items = {
+                { type = "text", label = "Daylight UI's Nameplates module is off, so there are no plates to mark. Turn it on under Nameplates; the Nearby window and tooltips work either way.",
+                  hidden = function() return API.IsModuleEnabled("Nameplates") end },
+                { type = "toggle", key = "plates", label = "Danger marker on nameplates",
+                  desc = "A marker on each nearby enemy's nameplate: green when you're safely out of its aggro range, yellow when you're close to it, red inside it." },
+                { type = "dropdown", key = "plateStyle", label = "Marker",
+                  values = { orb = "Orb", dot = "Flat dot", bar = "Line under the plate" }, disabled = platesOff },
+                { type = "dropdown", key = "plateSide", label = "Position",
+                  values = { left = "Left", right = "Right", top = "Above" },
+                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                { type = "slider", key = "plateSize", label = "Size", min = 6, max = 28, step = 1, unit = "px",
+                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                { type = "toggle", key = "plateText", label = "Show the distance",
+                  desc = "The range in yards beside the marker, in its color (\"25-28\").", disabled = platesOff },
+                { type = "toggle", key = "combatIcon", label = "Swords on mobs in a fight",
+                  desc = "Daylight UI's crossed swords in place of the marker: red when it's fighting you or your group, grey when it's someone else's.",
+                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                { type = "toggle", key = "hideSafe", label = "Only when close",
+                  desc = "No marker while you're safely out of range: only yellow and red show.", disabled = platesOff },
+                { type = "toggle", key = "hideNeutral", label = "Skip neutral mobs",
+                  desc = "Yellow-named mobs never attack first, so they get no marker.", disabled = platesOff },
+                { type = "toggle", key = "pulse", label = "Pulse inside aggro range",
+                  desc = "The red marker breathes so it catches your eye.", disabled = platesOff },
+                { type = "dropdown", key = "palette", label = "Colors",
+                  values = { daylight = "Daylight UI's", bright = "Bright", colorblind = "Colorblind (blue / gold / magenta)" },
+                  disabled = platesOff },
+                { type = "toggle", key = "replaceOrbs", label = "Hide AggroRange's own orbs",
+                  desc = "AggroRange is installed too: turns its nameplate orbs off while these markers show, so each plate gets one. Switching this off gives them back.",
+                  hidden = function() return type(AggroRangeDB) ~= "table" end, disabled = platesOff },
+            } },
+            { label = "Nearby window", switch = "radar", items = {
+                { type = "toggle", key = "radar", label = "Show the Nearby window",
+                  desc = "The unpulled mobs you're closest to pulling, with the yards you have to spare: for creeping past packs in a dungeon. Move it with /dui unlock." },
+                { type = "slider", key = "radarCount", label = "Mobs listed", min = 3, max = 10, step = 1,
+                  disabled = function(get) return not get("radar") end },
+                { type = "toggle", key = "radarHideEmpty", label = "Hide when nothing's close",
+                  disabled = function(get) return not get("radar") end },
+                { type = "text", label = "/dui pull shows or hides it; /dui pull fold folds it." },
+            } },
+            { label = "Alert", items = {
+                { type = "toggle", key = "sound", label = "Sound when you step into aggro range",
+                  desc = "Plays once when you step inside the aggro radius of a mob that isn't fighting yet, for when your eyes are on the pack, not the plates." },
+                { type = "dropdown", key = "soundKind", label = "Sound",
+                  values = { warning = "Raid warning", ping = "Map ping" },
+                  disabled = function(get) return not get("sound") end },
+            } },
+            { label = "Tooltips", items = {
+                { type = "toggle", key = "tooltip", label = "Aggro line on mob tooltips",
+                  desc = "Hovering an enemy shows its aggro radius and how far away you are." },
+            } },
+            { label = "When to warn", items = {
+                { type = "slider", key = "cautionBuffer", label = "Yellow margin", min = 2, max = 10, step = 1, unit = "yd",
+                  desc = "Yellow starts this far outside a mob's aggro radius." },
+                { type = "toggle", key = "mountedBuffer", label = "Earlier warning when mounted",
+                  desc = "Adds 5 yards while you ride, since you close the gap faster." },
+                { type = "toggle", key = "inCombat", label = "In combat",
+                  desc = "Keep showing while you fight. A mob fighting you or your group shows red, one fighting someone else grey." },
+                { type = "toggle", key = "inRested", label = "In cities and inns",
+                  desc = "Off, nothing shows while you're resting." },
+            } },
+          } },
+    } },
+})
+
+-- /dui pull [on|off|fold|options]: the Nearby window from chat or a macro.
+local function SetOption(key, value)
+    pcall(me.SetSetting, ADDON, key, value)
+    Refresh()
+end
+local okCmd, cmd = pcall(me.RegisterCommand, "pull", function(rest)
+    local word = (type(rest) == "string" and rest or ""):lower():match("^%s*(%S*)")
+    if word == "" or word == "toggle" then
+        SetOption("radar", not Get("radar"))
+    elseif word == "on" or word == "off" then
+        SetOption("radar", word == "on")
+    elseif word == "fold" then
+        DB().radarFolded = not Folded() or nil
+        RadarUpdate()
+    elseif word == "options" or word == "config" then
+        pcall(API.OpenOptions, ADDON .. ".main")
+    else
+        Say("/dui pull: show or hide the Nearby window. Also: on, off, fold, options.")
+    end
+end, "Pull Range: show or hide the Nearby window (on, off, fold, options)")
+if not okCmd or cmd == false then Say("/dui pull is taken by another plugin; use the settings instead.") end

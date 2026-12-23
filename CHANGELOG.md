@@ -1,0 +1,26 @@
+# Changelog
+
+## [Unreleased]
+
+## [0.1.0-alpha] - 2026-12-22
+
+First release.
+
+- **Nameplate markers:** a see-through orb in Daylight UI's look on every enemy nameplate, green
+  when you're clear of its aggro radius, yellow near the edge, red inside it (the glow breathes in
+  danger), with the distance in yards beside it. Flat dot and line styles too.
+- **In a fight:** Daylight UI's crossed swords in place of the orb, red when the mob is fighting you
+  or your group, grey when it's someone else's (a mob already fighting won't come for you).
+- **Nearby window:** the unpulled mobs you're closest to pulling, sorted by yards to spare, for
+  creeping past packs in a dungeon. Shows elites, lists the mobs already on you after them (swords and distance), folds to one line, and
+  moves with `/dui unlock`.
+- **Tooltips:** the mob's aggro radius and your distance on Daylight UI's tooltips.
+- **Alert:** an optional sound (raid warning or map ping) when you step inside an unpulled mob's
+  aggro radius.
+- **`/dui pull`** shows or hides the Nearby window; `fold` and `options` too.
+- Safe in a fight: values the game hides from addons mid-fight count as unknown instead of
+  erroring.
+- **Settings** in Daylight UI's options: marker style, position and size, colors (Daylight UI's,
+  bright, colorblind), the yellow margin, an earlier warning when mounted, combat and city pauses.
+- Standalone: LibRangeCheck-3.0 is bundled. If AggroRange is installed too, its nameplate orbs can
+  be turned off while these show.
