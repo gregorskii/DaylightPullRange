@@ -153,6 +153,7 @@ UnitIsUnit = function() return maybeSecret(false) end
 UnitInParty = function() return false end
 UnitInRaid = function() return nil end
 IsResting = function() return false end
+IsInInstance = function() if Env.instance then return true, Env.instance end return false, "none" end
 IsMounted = function() return false end
 IsStealthed = function() return false end
 STANDARD_TEXT_FONT = "font.ttf"

@@ -13,5 +13,5 @@ globals = { "DaylightPullRangeDB", "AggroRangeDB" }
 -- What it reads: the WoW client and Daylight UI.
 read_globals = {
 	"DaylightUI", "LibStub",
-	"CreateFrame", "GetTime", "PlaySound", "issecretvalue", "GetQuestDifficultyColor", "GetSpellInfo", "IsMounted", "IsResting", "IsStealthed", "STANDARD_TEXT_FONT", "UIParent", "UnitAffectingCombat", "UnitCanAttack", "UnitClassification", "UnitDebuff", "UnitExists", "UnitInParty", "UnitInRaid", "UnitIsDeadOrGhost", "UnitIsPlayer", "UnitIsUnit", "UnitLevel", "UnitName", "UnitPlayerControlled", "UnitReaction", "UnitThreatSituation",
+	"CreateFrame", "IsInInstance", "GetTime", "PlaySound", "issecretvalue", "GetQuestDifficultyColor", "GetSpellInfo", "IsMounted", "IsResting", "IsStealthed", "STANDARD_TEXT_FONT", "UIParent", "UnitAffectingCombat", "UnitCanAttack", "UnitClassification", "UnitDebuff", "UnitExists", "UnitInParty", "UnitInRaid", "UnitIsDeadOrGhost", "UnitIsPlayer", "UnitIsUnit", "UnitLevel", "UnitName", "UnitPlayerControlled", "UnitReaction", "UnitThreatSituation",
 }

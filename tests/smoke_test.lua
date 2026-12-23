@@ -176,11 +176,20 @@ plateAt(15)
 Env.handlers.UnlockChanged()
 check("orb grows more in red", orb()._size > base * 1.5, orb()._size)
 check("warning says PULL inside", big._text == "PULL", big._text)
+-- In a fight (an add): red only by default, yellow and red, or off.
 Env.playerFighting = true
-plateAt(15)
-Env.handlers.UnlockChanged()
-check("no growing in a fight", orb()._size == base, orb()._size)
-check("no warning in a fight", W2._shown == false)
+plateAt(15); Env.handlers.UnlockChanged()
+check("in a fight, red still warns", W2._shown == true and big._text == "PULL", big._text)
+check("in a fight, red still grows", orb()._size > base * 1.5, orb()._size)
+plateAt(22); Env.handlers.UnlockChanged()
+check("in a fight, yellow stays quiet", W2._shown == false and orb()._size == base, orb()._size)
+Env.settings.combatWarn = "all"
+plateAt(22); Env.handlers.UnlockChanged()
+check("in a fight, yellow and red: yellow warns", W2._shown == true and orb()._size > base, orb()._size)
+Env.settings.combatWarn = "off"
+plateAt(15); Env.handlers.UnlockChanged()
+check("in a fight, off: nothing", W2._shown == false and orb()._size == base, orb()._size)
+Env.settings.combatWarn = nil
 Env.playerFighting = false
 plateAt(30)
 
@@ -200,6 +209,13 @@ check("glows near the edge", edgeFrame._shown == true and yellowA and yellowA > 
 Env.settings.pulse = false
 plateAt(15); Env.handlers.UnlockChanged()
 check("glows stronger inside", rawget(edgeFrame, "_alpha") > yellowA, rawget(edgeFrame, "_alpha"))
+Env.settings.edgeWhere = "instance"
+plateAt(15); Env.handlers.UnlockChanged()
+check("glow dungeons only: none outside", edgeFrame._shown == false)
+Env.instance = "raid"
+plateAt(15); Env.handlers.UnlockChanged()
+check("glow dungeons only: shows in a raid", edgeFrame._shown == true)
+Env.instance, Env.settings.edgeWhere = nil, nil
 check("no flare unless asked", Env.procUp == nil)
 Env.settings.procFlare = true
 plateAt(15); Env.handlers.UnlockChanged()
@@ -222,6 +238,15 @@ tick(15); tick(15)
 check("no repeat while inside", #Env.sounds == 1, #Env.sounds)
 Env.now = Env.now + 3; tick(30); tick(15)
 check("again after stepping out and back", #Env.sounds == 2, #Env.sounds)
+
+-- Dungeons and raids only: quiet in the open world, plays in a dungeon.
+Env.settings.soundWhere = "instance"
+Env.now = Env.now + 3; tick(30); tick(15)
+check("dungeons only: quiet outside", #Env.sounds == 2, #Env.sounds)
+Env.instance = "party"
+Env.now = Env.now + 3; tick(30); tick(15)
+check("dungeons only: plays in a dungeon", #Env.sounds == 3, #Env.sounds)
+Env.instance, Env.settings.soundWhere = nil, nil
 Env.settings.sound = nil
 
 -- /dui pull

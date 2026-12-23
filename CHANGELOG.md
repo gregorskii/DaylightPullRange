@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.4-alpha] - 2026-12-22
+
+- **Where** for the alert sound and the screen edge glow: anywhere, or only in dungeons and raids.
+
+- **Adds in a fight:** the close-to-pulling warnings (growing orb, on-screen warning, edge glow,
+  Proc Alert flare) now also speak while you're fighting, for a mob that would add. **In a fight**
+  picks how: red only (inside its radius, the default), yellow and red, or off.
+
 ## [0.1.3-alpha] - 2026-12-22
 
 - **Gap from the bar:** a setting for the space between the health bar and the orb or dot.

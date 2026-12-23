@@ -24,10 +24,11 @@ look. For WoW Forever.
   counts the mobs on you (listed after the ones you could still pull, with Daylight UI's swords and their distance), a click on the header folds it to one line, and it moves with
   `/dui unlock`.
 - **On mob tooltips:** the aggro radius and how far away you are.
-- **Close to pulling (out of a fight):** the orb grows as you near a mob, and a big warning near
+- **Close to pulling (a new pull, or an add in a fight):** the orb grows as you near a mob, and a big warning near
   the top of the screen names the closest mob you're about to pull, with `PULL`, `edge` or the
   yards left (moves with `/dui unlock`). The screen's edges glow yellow, then red and breathing
-  once you're inside; Daylight UI's Proc Alert flare can show too.
+  once you're inside; Daylight UI's Proc Alert flare can show too. In a fight they catch adds: red
+  only by default, or yellow and red, or off.
 - **An alert (optional):** one sound when you step inside an unpulled mob's aggro radius, for when
   your eyes are on the pack, not the plates.
 

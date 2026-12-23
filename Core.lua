@@ -47,6 +47,13 @@ local IsResting = Wrap(_G.IsResting, PlainBool)
 local IsMounted = Wrap(_G.IsMounted, PlainBool)
 local IsStealthed = Wrap(_G.IsStealthed, PlainBool)
 
+-- In a dungeon or raid (the sound can be kept for those).
+local function InDungeonOrRaid()
+    if type(_G.IsInInstance) ~= "function" then return false end
+    local ok, inside, kind = pcall(_G.IsInInstance)
+    return ok and PlainBool(inside) and (kind == "party" or kind == "raid")
+end
+
 local DUI = _G.DaylightUI
 local API = type(DUI) == "table" and DUI.API
 if type(API) ~= "table" then
@@ -89,11 +96,14 @@ local DEFAULTS = {
     radarHideEmpty = true,  -- hidden while no unpulled mob is in sight
     sound = false,          -- a sound when you step inside an unpulled mob's aggro radius
     soundKind = "warning",  -- "warning" | "ping"
+    soundWhere = "any",     -- "any" | "instance" (dungeons and raids only)
     growClose = true,       -- out of a fight, the marker grows as you near a mob's aggro radius
     callout = true,         -- out of a fight, a big warning on screen when you're about to pull
     screenEdge = true,      -- ...and the screen's edges glow yellow, then red (pulsing) inside
     edgeStrength = 60,      -- how strong that glow is, %
+    edgeWhere = "any",      -- "any" | "instance" (dungeons and raids only)
     procFlare = false,      -- ...and a Daylight UI Proc Alert flare while you're inside
+    combatWarn = "red",     -- those warnings in a fight, for adds: "red" (inside only) | "all" | "off"
     combatIcon = true,      -- crossed swords in place of the marker on a mob in a fight
 }
 
@@ -292,6 +302,18 @@ local ORB_ALPHA = 0.75
 local function IsRound(style) return style == "dot" or style == "orb" end
 local GROW = { CAUTION = 1.35, DANGER = 1.7 }
 
+-- Whether the close-to-pulling warnings speak for this state now. Out of a fight: yellow and red.
+-- In one (an add about to join): what "In a fight" says, red only by default, so moving about
+-- mid-pull doesn't keep flashing yellow.
+local function CloseAllowed(state)
+    if state ~= "CAUTION" and state ~= "DANGER" then return false end
+    if not UnitAffectingCombat("player") then return true end
+    local mode = Get("combatWarn")
+    if mode == "all" then return true end
+    if mode == "off" then return false end
+    return state == "DANGER"
+end
+
 -- How far Daylight UI's own pieces reach out from the bar on one side, so the marker sits past
 -- all of them. Two readings, the larger wins:
 --   * the room Daylight UI's layout keeps on the plate for its target arrows (arrowL / arrowR /
@@ -443,7 +465,7 @@ local function Paint(frame, m, state, short, fighting, r, g, b)
     m.pulsing = state == "DANGER" and not fighting and Get("pulse")
     -- Out of a fight, the marker grows as you near the edge (outward: it's anchored at the bar).
     local grow = 1
-    if Get("growClose") and not fighting and IsRound(Get("plateStyle")) and not UnitAffectingCombat("player") then
+    if Get("growClose") and not fighting and IsRound(Get("plateStyle")) and CloseAllowed(state) then
         grow = GROW[state] or 1
     end
     if m.grow ~= grow then
@@ -866,14 +888,14 @@ local function PaintWarning(word, levelText, unit, r, g, b, sampleName)
     warn:Show()
 end
 
--- The mob you're closest to pulling, when that's yellow or red and you're out of a fight.
+-- The mob you're closest to pulling, when that's yellow or red (in a fight: as "In a fight" says).
+-- Mobs already fighting never count: only a new pull or an add.
 local function Closest(n)
-    if UnitAffectingCombat("player") then return nil end
     for i = 1, n do
         local e = seen[i]
         if not e.fighting and e.aggressive then
-            if e.state == "SAFE" then return nil end   -- sorted: the rest are further from pulling
-            return e
+            -- Sorted: the first unpulled mob is the closest to pulling; the rest are further.
+            return CloseAllowed(e.state) and e or nil
         end
     end
     return nil
@@ -905,7 +927,9 @@ edgeTex:SetBlendMode("ADD")
 local EDGE_ALPHA = { CAUTION = 0.55, DANGER = 1 }   -- times the strength setting
 
 local function UpdateEdge(e)
-    if not (e and Get("screenEdge")) then edge:Hide(); edge.pulsing = false; return end
+    if not (e and Get("screenEdge")) or (Get("edgeWhere") == "instance" and not InDungeonOrRaid()) then
+        edge:Hide(); edge.pulsing = false; return
+    end
     local r, g, b = StateColor(e.state, e.radius, e.minD)
     edgeTex:SetVertexColor(r, g, b)
     edge.base = (EDGE_ALPHA[e.state] or 0.5) * ((tonumber(Get("edgeStrength")) or DEFAULTS.edgeStrength) / 100)
@@ -950,7 +974,7 @@ local function RadarUpdate()
     end
     if Paused() or not (want or sound or close) then radar:Hide(); UpdateClose(nil); red = {}; return end
     local n, fightingUs = Gather()
-    if sound then CheckAlert(n) end
+    if sound and (Get("soundWhere") ~= "instance" or InDungeonOrRaid()) then CheckAlert(n) end
     UpdateClose(close and n or nil)
     if not want then radar:Hide(); return end
     PaintRadar(n, fightingUs)
@@ -1080,7 +1104,7 @@ DUI:RegisterModule(ADDON, {
                 { type = "text", label = "/dui pull shows or hides it; /dui pull fold folds it." },
             } },
             { label = "Close to pulling", items = {
-                { type = "text", label = "Out of a fight, for mobs that aren't fighting yet." },
+                { type = "text", label = "For mobs that aren't fighting yet: a new pull, or an add in a fight." },
                 { type = "toggle", key = "growClose", label = "Bigger marker when close",
                   desc = "The orb or dot grows in yellow and grows more in red, so the mob you're about to pull stands out.",
                   disabled = function(get) return get("plateStyle") == "bar" end },
@@ -1088,6 +1112,12 @@ DUI:RegisterModule(ADDON, {
                   desc = "The edges of the screen glow yellow as you near a mob's aggro radius, and red, breathing, once you're inside." },
                 { type = "slider", key = "edgeStrength", label = "Glow strength", min = 20, max = 100, step = 5, unit = "%",
                   disabled = function(get) return not get("screenEdge") end },
+                { type = "dropdown", key = "edgeWhere", label = "Glow where",
+                  values = { any = "Anywhere", instance = "Dungeons and raids only" },
+                  disabled = function(get) return not get("screenEdge") end },
+                { type = "dropdown", key = "combatWarn", label = "In a fight",
+                  values = { red = "Red only: inside an add's radius", all = "Yellow and red", off = "Off" },
+                  desc = "Whether these warnings show while you're fighting, for a mob that would add. Red only keeps them quiet while you move about mid-pull, and loud when you step into another pack." },
                 { type = "toggle", key = "procFlare", label = "Proc Alert flare when inside",
                   desc = "Daylight UI's Proc Alert flare around your character while you're inside a mob's aggro radius. Needs Proc Alerts on; it shares their space with your real procs." },
                 { type = "toggle", key = "callout", label = "Warning on screen",
@@ -1098,6 +1128,9 @@ DUI:RegisterModule(ADDON, {
                   desc = "Plays once when you step inside the aggro radius of a mob that isn't fighting yet, for when your eyes are on the pack, not the plates." },
                 { type = "dropdown", key = "soundKind", label = "Sound",
                   values = { warning = "Raid warning", ping = "Map ping" },
+                  disabled = function(get) return not get("sound") end },
+                { type = "dropdown", key = "soundWhere", label = "Where",
+                  values = { any = "Anywhere", instance = "Dungeons and raids only" },
                   disabled = function(get) return not get("sound") end },
             } },
             { label = "Tooltips", items = {
