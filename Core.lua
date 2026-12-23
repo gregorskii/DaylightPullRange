@@ -72,6 +72,7 @@ local DEFAULTS = {
     plateStyle = "orb",     -- "orb" | "dot" | "bar"
     plateSide = "left",     -- the dot's side: "left" | "right" | "top"
     plateSize = 14,         -- the orb's or dot's size, px
+    plateGap = 10,          -- space between the bar and the orb or dot, px
     plateText = true,       -- the range bracket as text beside the marker ("25-28")
     hideSafe = false,       -- only caution and danger show
     hideNeutral = true,     -- yellow mobs never attack first: no marker
@@ -363,7 +364,7 @@ local function Layout(frame, m)
         -- Clear of the plate's border and the orb's glow, and past Daylight UI's own pieces.
         local room = SideRoom(frame, side, ok and bar or nil)
         m.room = room
-        local gap = (style == "orb" and 10 or 6) + room
+        local gap = (tonumber(Get("plateGap")) or DEFAULTS.plateGap) + room
         if side == "right" then
             m:SetPoint("LEFT", holder, "RIGHT", gap, 0)
         elseif side == "top" then
@@ -885,10 +886,16 @@ local function UpdateWarning(e)
 end
 
 -- The screen's edges: a glow along every border (our own art: clear in the middle), yellow near
--- the edge, red and breathing inside. Under the rest of the UI, over the world, never clickable.
+-- the edge, red and breathing inside. Over the UI, so bars along the edges (Daylight UI's top
+-- strip, the minimap) don't cut it off: it adds light, it doesn't cover, and it's never clickable.
+-- Below dialogs and tooltips.
+-- Sized to the whole screen (WorldFrame), not UIParent: on a Mac with a notch the game keeps
+-- UIParent below the notch while the world draws up to the top edge.
 local edge = CreateFrame("Frame", nil, UIParent)
-edge:SetAllPoints(UIParent)
-edge:SetFrameStrata("BACKGROUND")
+local screen = _G.WorldFrame or UIParent
+edge:SetPoint("TOPLEFT", screen, "TOPLEFT")
+edge:SetPoint("BOTTOMRIGHT", screen, "BOTTOMRIGHT")
+edge:SetFrameStrata("FULLSCREEN")
 edge:EnableMouse(false)
 edge:Hide()
 local edgeTex = edge:CreateTexture(nil, "BACKGROUND")
@@ -1041,6 +1048,9 @@ DUI:RegisterModule(ADDON, {
                   values = { left = "Left", right = "Right", top = "Above" },
                   disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
                 { type = "slider", key = "plateSize", label = "Size", min = 6, max = 28, step = 1, unit = "px",
+                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                { type = "slider", key = "plateGap", label = "Gap from the bar", min = 0, max = 40, step = 1, unit = "px",
+                  desc = "Space between the health bar (or what Daylight UI shows beside it) and the marker.",
                   disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
                 { type = "toggle", key = "plateText", label = "Show the distance",
                   desc = "The range in yards beside the marker, in its color (\"25-28\").", disabled = platesOff },

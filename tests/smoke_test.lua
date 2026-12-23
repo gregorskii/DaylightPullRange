@@ -54,6 +54,15 @@ plate.arrowL, plate.arrows = nil, nil
 plateAt(30)
 check("back when they're gone", orbX() == before, orbX())
 
+-- The gap setting moves the orb away from the bar.
+Env.settings.plateGap = 20
+Env.module.OnSettingChanged()
+plateAt(30)
+check("gap setting", orbX() == before - 10, orbX())
+Env.settings.plateGap = nil
+Env.module.OnSettingChanged()
+plateAt(30)
+
 -- A piece that appears after the layout (the health % or threat % beside the bar in a fight) is
 -- measured: the orb steps past how far it really reaches.
 local function box(l, r, b, t)

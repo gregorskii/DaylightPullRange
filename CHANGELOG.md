@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.3-alpha] - 2026-12-22
+
+- **Gap from the bar:** a setting for the space between the health bar and the orb or dot.
+
+- **Fixed:** the screen edge glow stopped short of the top of the screen (on Macs with a notch, and
+  under bars along the edges like Daylight UI's top strip): it now covers the whole screen and
+  draws over them.
+
 ## [0.1.2-alpha] - 2026-12-22
 
 - **Close to pulling** (out of a fight, mobs not fighting yet): the nameplate orb grows in yellow and
