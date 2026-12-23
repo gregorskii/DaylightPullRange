@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.5-alpha] - 2026-12-22
+
+- **Nearby window, Order:** **Nearest** (the new default: every mob by distance, fighting or not)
+  or **Closest to pulling** (the old order: fewest yards to spare first, then the fight). The
+  folded summary and the warnings still go by the mob you're closest to pulling.
+
 ## [0.1.4-alpha] - 2026-12-22
 
 - **Where** for the alert sound and the screen edge glow: anywhere, or only in dungeons and raids.

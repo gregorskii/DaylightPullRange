@@ -14,7 +14,7 @@ Made for creeping through dungeons and around packs: every enemy nameplate shows
 - Daylight UI's crossed swords replace the orb: **red** when the mob is fighting you or your group, **grey** when it's fighting someone else (a mob that's already fighting won't come for you just for walking past).
 
 **The Nearby window**
-- The mobs that aren't fighting yet, **sorted by yards to spare**, not by distance: an elite pack at 30 yards can sit above a grey mob at 15.
+- Every mob near you, nearest first (the ones fighting you marked with swords), or, with Order: Closest to pulling, the ones you could still pull **sorted by yards to spare**: an elite pack at 30 yards can sit above a grey mob at 15.
 - `+6 yd` when you have room, `edge` when you're right at it, `PULL` when you're inside.
 - Elites are marked. Mobs already fighting you come after, with Daylight UI's swords and their distance, and the header counts them, so mid-fight the packs you could still add stay on top.
 - A click on the header folds it to one line (still showing the closest mob). Move it with `/dui unlock`.

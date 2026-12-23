@@ -115,7 +115,15 @@ local W = DaylightPullRangeNearby
 local function shown()
     local out = {}
     for _, x in ipairs(Env.texts) do
-        if x._text and x._text ~= "" and x._shown ~= false then out[#out + 1] = x._text end
+        -- Only the Nearby window's own text, in rows that are showing.
+        local row, inWindow, up = x._parent, false, x._parent
+        for _ = 1, 3 do
+            if up == W then inWindow = true break end
+            up = up and rawget(up, "_up")
+        end
+        if inWindow and x._text and x._text ~= "" and x._shown ~= false and not (row and row._shown == false) then
+            out[#out + 1] = x._text
+        end
     end
     return table.concat(out, " / ")
 end
@@ -126,6 +134,25 @@ check("level beside the name", s:find("33+", 1, true) ~= nil and s:find("Mob nam
 check("yards to spare", s:find("+14 yd", 1, true) ~= nil, s)
 check("straddling the edge says edge", s:find("edge", 1, true) ~= nil, s)
 check("elite marked", s:find("33+", 1, true) ~= nil, s)
+-- Order. Plate 3 is nearest (20 yd), then 2 (26), then 1 (36). Made level 45, plate 1 has a
+-- 42.5 yd radius: the fewest yards to spare, though it's the furthest.
+Env.levels = { nameplate1 = 45 }
+Env.settings.radarSort = "pull"
+later(); Env.module.OnSettingChanged()
+check("closest to pulling: the high level first", shown():find("Mob nameplate1.-Mob nameplate3") ~= nil, shown())
+Env.settings.radarSort = "near"
+later(); Env.module.OnSettingChanged()
+check("nearest first", shown():find("Mob nameplate3.-Mob nameplate2.-Mob nameplate1") ~= nil, shown())
+-- Listed last in Nearest, the level 45 is still the one closest to pulling: the folded
+-- summary shows its PULL, not the nearest mob's spare yards.
+Env.button.OnClick()
+later(); Env.module.OnSettingChanged()
+local folded = shown()
+check("folded summary: the one closest to pulling", folded:find("PULL", 1, true) ~= nil, folded)
+Env.button.OnClick()
+Env.settings.radarSort = nil
+Env.levels = { nameplate2 = 33 }
+later(); Env.module.OnSettingChanged()
 
 local openH = W._h
 Env.button.OnClick()
@@ -152,7 +179,12 @@ later()
 Env.module.OnSettingChanged()
 s = shown()
 check("fight count in the header", s:find("2 in fight", 1, true) ~= nil, s)
-check("unpulled first, then the fight nearest first", s:find("Mob nameplate1.-Mob nameplate3.-Mob nameplate2") ~= nil, s)
+check("nearest: fighting or not, by distance", s:find("Mob nameplate3.-Mob nameplate2.-Mob nameplate1") ~= nil, s)
+Env.settings.radarSort = "pull"
+later(); Env.module.OnSettingChanged()
+s = shown()
+check("closest to pulling: unpulled first, then the fight nearest first", s:find("Mob nameplate1.-Mob nameplate3.-Mob nameplate2") ~= nil, s)
+Env.settings.radarSort = nil
 check("distance on the fighting rows", s:find("4-7 yd", 1, true) ~= nil and s:find("10-13 yd", 1, true) ~= nil, s)
 Env.fightingUnits, Env.onUs = {}, false
 

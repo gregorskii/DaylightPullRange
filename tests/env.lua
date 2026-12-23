@@ -72,8 +72,9 @@ local function frame()
 end
 Env.frame = frame
 
-CreateFrame = function(kind, name)
+CreateFrame = function(kind, name, parent)
     local f = frame()
+    rawset(f, "_up", parent)
     Env.frames = Env.frames or {}
     Env.frames[#Env.frames + 1] = f
     if kind == "Button" then Env.button = f end

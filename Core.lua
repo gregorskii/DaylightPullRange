@@ -93,6 +93,7 @@ local DEFAULTS = {
     tooltip = true,         -- aggro radius and distance on mob tooltips
     radar = true,           -- the Nearby window: the mobs you're closest to pulling
     radarCount = 5,         -- its rows
+    radarSort = "near",     -- "near" (nearest first, fighting or not) | "pull" (fewest yards to spare)
     radarHideEmpty = true,  -- hidden while no unpulled mob is in sight
     sound = false,          -- a sound when you step inside an unpulled mob's aggro radius
     soundKind = "warning",  -- "warning" | "ping"
@@ -722,14 +723,29 @@ local function Gather()
         end
     end
     for i = n + 1, #seen do seen[i] = nil end
-    -- The ones you could still pull first (fewest yards to spare), then the ones in the fight
-    -- (nearest first).
-    table.sort(seen, function(a, b)
-        if a.fighting ~= b.fighting then return not a.fighting end
-        if a.fighting then return a.minD < b.minD end
-        return a.gap < b.gap
-    end)
+    -- Nearest: every mob by distance, fighting or not (the swords say which). Closest to pulling:
+    -- the ones you could still pull first, fewest yards to spare on top, then the fight, nearest
+    -- first.
+    if Get("radarSort") == "pull" then
+        table.sort(seen, function(a, b)
+            if a.fighting ~= b.fighting then return not a.fighting end
+            if a.fighting then return a.minD < b.minD end
+            return a.gap < b.gap
+        end)
+    else
+        table.sort(seen, function(a, b) return a.minD < b.minD end)
+    end
     return n, fightingUs
+end
+
+-- The unpulled, hostile mob with the fewest yards to spare, whatever the list's order.
+local function MostAtRisk(n)
+    local best
+    for i = 1, n do
+        local e = seen[i]
+        if not e.fighting and e.aggressive and (not best or e.gap < best.gap) then best = e end
+    end
+    return best
 end
 
 local function Resize(shown)
@@ -789,19 +805,14 @@ local function PaintRadar(n, fightingUs, preview)
     else
         fightText:Hide()
     end
-    -- Folded: the closest mob's spare yards beside the title, no rows.
-    if folded and n > 0 then
-        local e = seen[1]
-        local cr, cg, cb = StateColor(e.state, e.radius, e.minD)
-        if e.fighting then
-            summary:SetText("")   -- nothing left to pull: the header's count says it
-        else
-            summary:SetText(not e.aggressive and "neutral" or e.gap <= 0 and (e.inside and "PULL" or "edge")
-                or ("+%d yd"):format(floor(e.gap)))
-        end
+    -- Folded: the spare yards of the mob you're closest to pulling, beside the title, no rows.
+    local risk = folded and MostAtRisk(n)
+    if risk then
+        local cr, cg, cb = StateColor(risk.state, risk.radius, risk.minD)
+        summary:SetText(risk.gap <= 0 and (risk.inside and "PULL" or "edge") or ("+%d yd"):format(floor(risk.gap)))
         summary:SetTextColor(cr, cg, cb)
     else
-        summary:SetText("")
+        summary:SetText("")   -- nothing left to pull: the header's count says it
     end
     local max = tonumber(Get("radarCount")) or DEFAULTS.radarCount
     local shown = folded and 0 or math.min(n, max)
@@ -891,14 +902,8 @@ end
 -- The mob you're closest to pulling, when that's yellow or red (in a fight: as "In a fight" says).
 -- Mobs already fighting never count: only a new pull or an add.
 local function Closest(n)
-    for i = 1, n do
-        local e = seen[i]
-        if not e.fighting and e.aggressive then
-            -- Sorted: the first unpulled mob is the closest to pulling; the rest are further.
-            return CloseAllowed(e.state) and e or nil
-        end
-    end
-    return nil
+    local e = MostAtRisk(n)
+    return e and CloseAllowed(e.state) and e or nil
 end
 
 local function UpdateWarning(e)
@@ -1098,6 +1103,10 @@ DUI:RegisterModule(ADDON, {
                 { type = "toggle", key = "radar", label = "Show the Nearby window",
                   desc = "The unpulled mobs you're closest to pulling, with the yards you have to spare: for creeping past packs in a dungeon. Move it with /dui unlock." },
                 { type = "slider", key = "radarCount", label = "Mobs listed", min = 3, max = 10, step = 1,
+                  disabled = function(get) return not get("radar") end },
+                { type = "dropdown", key = "radarSort", label = "Order",
+                  values = { near = "Nearest", pull = "Closest to pulling" },
+                  desc = "Nearest: every mob by distance, fighting or not. Closest to pulling: the mobs you could still pull first, the one with the fewest yards to spare on top (a high-level or elite mob can pull from further away than a weak one nearer you), then the ones in the fight.",
                   disabled = function(get) return not get("radar") end },
                 { type = "toggle", key = "radarHideEmpty", label = "Hide when nothing's close",
                   disabled = function(get) return not get("radar") end },
