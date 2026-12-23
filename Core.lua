@@ -88,6 +88,11 @@ local DEFAULTS = {
     radarHideEmpty = true,  -- hidden while no unpulled mob is in sight
     sound = false,          -- a sound when you step inside an unpulled mob's aggro radius
     soundKind = "warning",  -- "warning" | "ping"
+    growClose = true,       -- out of a fight, the marker grows as you near a mob's aggro radius
+    callout = true,         -- out of a fight, a big warning on screen when you're about to pull
+    screenEdge = true,      -- ...and the screen's edges glow yellow, then red (pulsing) inside
+    edgeStrength = 60,      -- how strong that glow is, %
+    procFlare = false,      -- ...and a Daylight UI Proc Alert flare while you're inside
     combatIcon = true,      -- crossed swords in place of the marker on a mob in a fight
 }
 
@@ -284,6 +289,7 @@ local GLOW_SCALE = 2.4
 local ORB_ALPHA = 0.75
 
 local function IsRound(style) return style == "dot" or style == "orb" end
+local GROW = { CAUTION = 1.35, DANGER = 1.7 }
 
 -- How far Daylight UI's own pieces reach out from the bar on one side, so the marker sits past
 -- all of them. Two readings, the larger wins:
@@ -367,6 +373,7 @@ local function Layout(frame, m)
         end
     end
     m.isOrb = style == "orb"
+    m.grow = 1
     -- The range text sits past the marker, on its outer side (under the middle for the bar).
     local t = m.text
     t:ClearAllPoints()
@@ -433,6 +440,17 @@ local function Paint(frame, m, state, short, fighting, r, g, b)
     -- In a fight the swords take the marker's place (the line style keeps its line).
     local swords = fighting and Get("combatIcon") and IsRound(Get("plateStyle"))
     m.pulsing = state == "DANGER" and not fighting and Get("pulse")
+    -- Out of a fight, the marker grows as you near the edge (outward: it's anchored at the bar).
+    local grow = 1
+    if Get("growClose") and not fighting and IsRound(Get("plateStyle")) and not UnitAffectingCombat("player") then
+        grow = GROW[state] or 1
+    end
+    if m.grow ~= grow then
+        m.grow = grow
+        local size = (tonumber(Get("plateSize")) or DEFAULTS.plateSize) * grow
+        m:SetSize(size, size)
+        m.glow:SetSize(size * GLOW_SCALE, size * GLOW_SCALE)
+    end
     m:SetAlpha(m.isOrb and ORB_ALPHA or 1)
     if not m.pulsing then m.glow:SetAlpha(fighting and 0.45 or 0.7) end
     m:SetShown(not swords)
@@ -817,26 +835,133 @@ local function CheckAlert(n)
     end
 end
 
+-- The warning: out of a fight, the closest mob you're about to pull in big letters near the top
+-- of the screen, so it's seen while you watch the pack, not the plates.
+local WARN_SPOT = { "TOP", UIParent, "TOP", 0, -170 }
+local warn = CreateFrame("Frame", "DaylightPullRangeWarning", UIParent)
+warn:SetSize(260, 52)
+warn:SetPoint(WARN_SPOT[1], WARN_SPOT[2], WARN_SPOT[3], WARN_SPOT[4], WARN_SPOT[5])
+warn:SetFrameStrata("HIGH")
+warn:Hide()
+local warnBig = API.Text(warn, "title", "CENTER")
+warnBig:SetPoint("TOP", 0, 0)
+local warnLevel = API.Text(warn, "body", "RIGHT")
+local warnName = API.Text(warn, "body", "LEFT")
+warnName:SetPoint("TOP", warnBig, "BOTTOM", 14, -4)
+warnLevel:SetPoint("RIGHT", warnName, "LEFT", -6, 0)
+
+local function GapWord(e)
+    if e.gap <= 0 then return e.inside and "PULL" or "edge" end
+    return ("+%d yd"):format(floor(e.gap))
+end
+
+local function PaintWarning(word, levelText, unit, r, g, b, sampleName)
+    warnBig:SetText(word)
+    warnBig:SetTextColor(r, g, b)
+    warnLevel:SetText(levelText)
+    if unit then ShowName(warnName, unit) else warnName:SetText(sampleName or "") end
+    local C = API.Colors()
+    warnName:SetTextColor(C.TEXT[1], C.TEXT[2], C.TEXT[3])
+    warn:Show()
+end
+
+-- The mob you're closest to pulling, when that's yellow or red and you're out of a fight.
+local function Closest(n)
+    if UnitAffectingCombat("player") then return nil end
+    for i = 1, n do
+        local e = seen[i]
+        if not e.fighting and e.aggressive then
+            if e.state == "SAFE" then return nil end   -- sorted: the rest are further from pulling
+            return e
+        end
+    end
+    return nil
+end
+
+local function UpdateWarning(e)
+    if not (e and Get("callout")) then warn:Hide(); return end
+    local r, g, b = StateColor(e.state, e.radius, e.minD)
+    PaintWarning(GapWord(e), LevelText(e.unit), e.unit, r, g, b)
+end
+
+-- The screen's edges: a glow along every border (our own art: clear in the middle), yellow near
+-- the edge, red and breathing inside. Under the rest of the UI, over the world, never clickable.
+local edge = CreateFrame("Frame", nil, UIParent)
+edge:SetAllPoints(UIParent)
+edge:SetFrameStrata("BACKGROUND")
+edge:EnableMouse(false)
+edge:Hide()
+local edgeTex = edge:CreateTexture(nil, "BACKGROUND")
+edgeTex:SetAllPoints(edge)
+edgeTex:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\edge.png")
+edgeTex:SetBlendMode("ADD")
+local EDGE_ALPHA = { CAUTION = 0.55, DANGER = 1 }   -- times the strength setting
+
+local function UpdateEdge(e)
+    if not (e and Get("screenEdge")) then edge:Hide(); edge.pulsing = false; return end
+    local r, g, b = StateColor(e.state, e.radius, e.minD)
+    edgeTex:SetVertexColor(r, g, b)
+    edge.base = (EDGE_ALPHA[e.state] or 0.5) * ((tonumber(Get("edgeStrength")) or DEFAULTS.edgeStrength) / 100)
+    edge.pulsing = e.state == "DANGER" and Get("pulse")
+    if not edge.pulsing then edge:SetAlpha(edge.base) end
+    edge:Show()
+end
+
+-- A Daylight UI Proc Alert flare around the character while you're inside a mob's radius.
+local flareOk = pcall(me.AddProcAlert, "pull", { name = "About to pull", design = "flames", anim = "pulse", sound = "none" })
+local flareUp = false
+local function UpdateFlare(e)
+    local want = flareOk and Get("procFlare") and e ~= nil and e.state == "DANGER"
+    if want and not flareUp then flareUp = pcall(me.ShowProcAlert, "pull", {}) end
+    if not want and flareUp then pcall(me.HideProcAlert, "pull"); flareUp = false end
+end
+
+local function UpdateClose(n)
+    local e = n and Closest(n) or nil
+    UpdateWarning(e)
+    UpdateEdge(e)
+    UpdateFlare(e)
+end
+
+local function CloseWanted() return Get("callout") or Get("screenEdge") or Get("procFlare") end
+
 local radarTick = CreateFrame("Frame")
 local radarElapsed = 0
 local function RadarUpdate()
-    local want, sound = Get("radar"), Get("sound")
-    if want and Previewing() then PaintRadar(0, 0, true); radar:Show(); return end
-    if Paused() or not (want or sound) then radar:Hide(); red = {}; return end
+    local want, sound, warning = Get("radar"), Get("sound"), Get("callout")
+    local close = CloseWanted()
+    if Previewing() then
+        UpdateEdge(nil); UpdateFlare(nil)
+        if want then PaintRadar(0, 0, true); radar:Show() else radar:Hide() end
+        if warning then
+            local r, g, b = StateColor("CAUTION")
+            PaintWarning("edge", "|cffff802033+|r", nil, r, g, b, "Defias Overseer")
+        else
+            warn:Hide()
+        end
+        return
+    end
+    if Paused() or not (want or sound or close) then radar:Hide(); UpdateClose(nil); red = {}; return end
     local n, fightingUs = Gather()
     if sound then CheckAlert(n) end
+    UpdateClose(close and n or nil)
     if not want then radar:Hide(); return end
     PaintRadar(n, fightingUs)
     radar:SetShown(n > 0 or not Get("radarHideEmpty"))
 end
+local edgeClock = 0
 radarTick:SetScript("OnUpdate", function(_, dt)
+    if edge.pulsing and edge:IsShown() then
+        edgeClock = edgeClock + dt
+        edge:SetAlpha(edge.base * (0.55 + 0.45 * sin(edgeClock * 5)))
+    end
     radarElapsed = radarElapsed + dt
     if radarElapsed < TICK then return end
     radarElapsed = 0
     RadarUpdate()
 end)
 local function DriveRadar()
-    radarTick:SetShown((Get("radar") or Get("sound")) and true or false)
+    radarTick:SetShown((Get("radar") or Get("sound") or CloseWanted()) and true or false)
     RadarUpdate()
 end
 
@@ -848,6 +973,9 @@ end)
 local okMover, moved = pcall(me.RegisterMover, radar, "nearby", "Pull Range: Nearby", RADAR_SPOT,
     { page = ADDON .. ".main", setting = "radar" })
 if not okMover or moved == false then Say("couldn't give the Nearby window a handle in /dui unlock.") end
+local okWarn, warned = pcall(me.RegisterMover, warn, "warning", "Pull Range: Warning", WARN_SPOT,
+    { page = ADDON .. ".main", setting = "callout" })
+if not okWarn or warned == false then Say("couldn't give the warning a handle in /dui unlock.") end
 me.On("UnlockChanged", function() RadarUpdate() end)
 
 -- ---------------------------------------------------------------------------------------------
@@ -940,6 +1068,20 @@ DUI:RegisterModule(ADDON, {
                 { type = "toggle", key = "radarHideEmpty", label = "Hide when nothing's close",
                   disabled = function(get) return not get("radar") end },
                 { type = "text", label = "/dui pull shows or hides it; /dui pull fold folds it." },
+            } },
+            { label = "Close to pulling", items = {
+                { type = "text", label = "Out of a fight, for mobs that aren't fighting yet." },
+                { type = "toggle", key = "growClose", label = "Bigger marker when close",
+                  desc = "The orb or dot grows in yellow and grows more in red, so the mob you're about to pull stands out.",
+                  disabled = function(get) return get("plateStyle") == "bar" end },
+                { type = "toggle", key = "screenEdge", label = "Glow at the screen's edges",
+                  desc = "The edges of the screen glow yellow as you near a mob's aggro radius, and red, breathing, once you're inside." },
+                { type = "slider", key = "edgeStrength", label = "Glow strength", min = 20, max = 100, step = 5, unit = "%",
+                  disabled = function(get) return not get("screenEdge") end },
+                { type = "toggle", key = "procFlare", label = "Proc Alert flare when inside",
+                  desc = "Daylight UI's Proc Alert flare around your character while you're inside a mob's aggro radius. Needs Proc Alerts on; it shares their space with your real procs." },
+                { type = "toggle", key = "callout", label = "Warning on screen",
+                  desc = "The closest mob you're about to pull, in big letters near the top of the screen: PULL, edge or the yards you have left, with its name. Move it with /dui unlock." },
             } },
             { label = "Alert", items = {
                 { type = "toggle", key = "sound", label = "Sound when you step into aggro range",

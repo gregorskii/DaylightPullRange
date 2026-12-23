@@ -26,6 +26,13 @@ to its aggro radius, and the **Nearby** window lists the mobs you're closest to 
 - A click on the header folds it to one line (still showing the closest mob). Move it with
   `/dui unlock`.
 
+**Close to pulling** (out of a fight)
+- The orb grows as you near a mob's aggro radius, more in red.
+- A big warning near the top of the screen names the closest mob you're about to pull, with `PULL`,
+  `edge` or the yards you have left. Move it with `/dui unlock`.
+- The edges of the screen glow yellow as you near a mob, and red, breathing, once you're inside.
+- Optionally, Daylight UI's Proc Alert flare around your character while you're inside.
+
 **And**
 - The aggro radius and your distance on mob tooltips.
 - An optional sound when you step inside a mob's aggro radius.

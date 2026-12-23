@@ -11,7 +11,7 @@ mkdir -p dist
 mkdir -p "$OUT/media"
 cp "$NAME.toc" Core.lua LICENSE "$OUT/"
 cp -R Libs "$OUT/"
-cp media/icon.png "$OUT/media/"
+cp media/*.png "$OUT/media/"
 sed -i.bak "s/@project-version@/$VERSION/" "$OUT/$NAME.toc" && rm -f "$OUT/$NAME.toc.bak"
 ( cd dist && rm -f "$NAME-$VERSION.zip" && zip -qr "$NAME-$VERSION.zip" "$NAME" )
 echo "dist/$NAME-$VERSION.zip"

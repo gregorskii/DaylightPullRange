@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.1.2-alpha] - 2026-12-22
+
+- **Close to pulling** (out of a fight, mobs not fighting yet): the nameplate orb grows in yellow and
+  more in red, and a big **warning** near the top of the screen shows the closest mob you're about
+  to pull (`PULL`, `edge` or the yards left) with its name. The **screen's edges glow** yellow as
+  you near a mob and red, breathing, inside its radius (strength adjustable). Optionally, Daylight
+  UI's **Proc Alert** flare shows while you're inside. Each can be turned off; the warning moves
+  with `/dui unlock`.
+
 ## [0.1.1-alpha] - 2026-12-22
 
 - **Fixed:** the nameplate orb or swords could sit over Daylight UI's own pieces beside the bar,

@@ -14,7 +14,8 @@ assert(loadfile("Core.lua"))("DaylightPullRange")
 check("registers as a plugin", Env.plugin and Env.plugin.name == "DaylightPullRange")
 check("plugin icon", Env.plugin.spec.icon == "Interface\\AddOns\\DaylightPullRange\\media\\icon.png", Env.plugin.spec.icon)
 check("settings module", Env.module and Env.module.options)
-check("Nearby mover", Env.mover and Env.mover.key == "nearby" and Env.mover.opts.page == "DaylightPullRange.main")
+check("Nearby mover", Env.movers and Env.movers.nearby and Env.movers.nearby.opts.page == "DaylightPullRange.main")
+check("warning mover", Env.movers and Env.movers.warning and Env.movers.warning.opts.setting == "callout")
 
 Env.module.OnEnable()
 check("AggroRange's orbs off while ours show", AggroRangeDB.showNameplateOrbs == false)
@@ -145,6 +146,58 @@ check("fight count in the header", s:find("2 in fight", 1, true) ~= nil, s)
 check("unpulled first, then the fight nearest first", s:find("Mob nameplate1.-Mob nameplate3.-Mob nameplate2") ~= nil, s)
 check("distance on the fighting rows", s:find("4-7 yd", 1, true) ~= nil and s:find("10-13 yd", 1, true) ~= nil, s)
 Env.fightingUnits, Env.onUs = {}, false
+
+-- Close to pulling, out of a fight: the orb grows and the warning shows the closest mob.
+Env.preview = false
+Env.plates, Env.offs, Env.levels, Env.elite = 1, {}, {}, {}
+local W2 = DaylightPullRangeWarning
+local orb = function() return Env.holders[plate]._textures[1] end
+plateAt(30)
+Env.handlers.UnlockChanged()
+local base = orb()._size
+check("no warning while clear", W2._shown == false)
+plateAt(22)
+Env.handlers.UnlockChanged()
+check("orb grows in yellow", orb()._size > base, orb()._size)
+check("warning shows near the edge", W2._shown == true)
+local big
+for _, x in ipairs(Env.texts) do if x._parent == W2 then big = x; break end end
+check("warning says how close", big._text == "+0 yd" or big._text == "edge" or (big._text or ""):find("yd") ~= nil, big._text)
+plateAt(15)
+Env.handlers.UnlockChanged()
+check("orb grows more in red", orb()._size > base * 1.5, orb()._size)
+check("warning says PULL inside", big._text == "PULL", big._text)
+Env.playerFighting = true
+plateAt(15)
+Env.handlers.UnlockChanged()
+check("no growing in a fight", orb()._size == base, orb()._size)
+check("no warning in a fight", W2._shown == false)
+Env.playerFighting = false
+plateAt(30)
+
+-- The screen's edges glow (yellow near, red inside), and the Proc Alert flare when asked.
+local edgeFrame
+for _, f in ipairs(Env.frames) do
+    local tx = rawget(f, "_textures")
+    if tx and tx[1] and tostring(rawget(tx[1], "_file")):find("edge.png", 1, true) then edgeFrame = f end
+end
+check("edge glow made", edgeFrame ~= nil)
+check("Proc Alert registered", Env.procSpec and Env.procSpec.sound == "none")
+Env.handlers.UnlockChanged()
+check("no glow while clear", edgeFrame._shown == false)
+plateAt(22); Env.handlers.UnlockChanged()
+local yellowA = rawget(edgeFrame, "_alpha")
+check("glows near the edge", edgeFrame._shown == true and yellowA and yellowA > 0, yellowA)
+Env.settings.pulse = false
+plateAt(15); Env.handlers.UnlockChanged()
+check("glows stronger inside", rawget(edgeFrame, "_alpha") > yellowA, rawget(edgeFrame, "_alpha"))
+check("no flare unless asked", Env.procUp == nil)
+Env.settings.procFlare = true
+plateAt(15); Env.handlers.UnlockChanged()
+check("flare inside", Env.procUp == "pull")
+plateAt(30); Env.handlers.UnlockChanged()
+check("flare and glow gone when clear", Env.procUp == nil and edgeFrame._shown == false)
+Env.settings.procFlare, Env.settings.pulse = nil, nil
 
 -- The alert: once when you step inside, not every tick, and again only after stepping out.
 local function tick(d) Env.now = Env.now + 0.25; Env.dist = d; Env.handlers.UnlockChanged() end

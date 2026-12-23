@@ -39,6 +39,9 @@ local function region()
             if k == "Hide" then self._shown = false end
             if k == "SetShown" then self._shown = (...) and true or false end
             if k == "SetPoint" then self._point = { ... } end
+            if k == "SetSize" then rawset(self, "_size", (...)) end
+            if k == "SetTexture" then rawset(self, "_file", (...)) end
+            if k == "SetAlpha" then rawset(self, "_alpha", (...)) end
             if k == "GetWidth" then return rawget(self, "_w") or 0 end
         end
     end })
@@ -71,6 +74,8 @@ Env.frame = frame
 
 CreateFrame = function(kind, name)
     local f = frame()
+    Env.frames = Env.frames or {}
+    Env.frames[#Env.frames + 1] = f
     if kind == "Button" then Env.button = f end
     if name then _G[name] = f end
     return f
@@ -85,7 +90,7 @@ DaylightUI = {
         Accent = function() return 1, 0.8, 0.3 end,
         Font = function() return "font.ttf" end,
         OpenOptions = function(page) Env.opened = page end,
-        Text = function(parent) local t = parent:CreateFontString(); Env.texts[#Env.texts + 1] = t; return t end,
+        Text = function(parent) local t = parent:CreateFontString(); t._parent = parent; Env.texts[#Env.texts + 1] = t; return t end,
         Colors = function()
             return { GOOD = { 0, 1, 0 }, WARN = { 1, 1, 0 }, BAD = { 1, 0, 0 }, OFF = { 0.5, 0.5, 0.5 },
                 LABEL = { 0.8, 0.7, 0.5 }, TEXT = { 0.9, 0.9, 0.9 } }
@@ -96,8 +101,15 @@ DaylightUI = {
             return {
                 On = function(ev, fn) Env.handlers[ev] = fn end,
                 AddTooltipLines = function(_, fn) Env.tooltip = fn end,
-                RegisterMover = function(_, key, _, _, opts) Env.mover = { key = key, opts = opts }; return true end,
+                RegisterMover = function(_, key, _, _, opts)
+                    Env.movers = Env.movers or {}
+                    Env.movers[key] = { key = key, opts = opts }
+                    return true
+                end,
                 IsPreviewing = function() return Env.preview end,
+                AddProcAlert = function(key, spec) Env.procSpec = spec; return true end,
+                ShowProcAlert = function(key) Env.procUp = key; return true end,
+                HideProcAlert = function(key) Env.procUp = nil; return true end,
                 RegisterCommand = function(word, fn) Env.commands = Env.commands or {}; Env.commands[word] = fn; return true end,
                 SetSetting = function(_, k, v) Env.settings[k] = v; return true end,
             }
@@ -131,7 +143,10 @@ UnitIsPlayer = function() return false end
 UnitPlayerControlled = function() return false end
 UnitCanAttack = function() return true end
 Env.fightingUnits = {}
-UnitAffectingCombat = function(u) return maybeSecret(u ~= "player" and (Env.fighting or Env.fightingUnits[u] == true)) end
+UnitAffectingCombat = function(u)
+    if u == "player" then return maybeSecret(Env.playerFighting == true) end
+    return maybeSecret(Env.fighting or Env.fightingUnits[u] == true)
+end
 UnitReaction = function() return maybeSecret(2) end
 UnitThreatSituation = function() return maybeSecret(Env.onUs and 3 or nil) end
 UnitIsUnit = function() return maybeSecret(false) end
