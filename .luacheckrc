@@ -11,7 +11,7 @@ files["tests/"] = { std = "+lua51c", globals = { "*" }, ignore = { "1", "2", "4"
 globals = { "DaylightPullRangeDB", "AggroRangeDB" }
 
 -- What it reads: the WoW client and Daylight UI.
-read_globals = {
+read_globals = { "IsFlying", "UnitOnTaxi",
 	"DaylightUI", "LibStub",
 	"CreateFrame", "IsInInstance", "GetTime", "PlaySound", "issecretvalue", "GetQuestDifficultyColor", "GetSpellInfo", "IsMounted", "IsResting", "IsStealthed", "STANDARD_TEXT_FONT", "UIParent", "UnitAffectingCombat", "UnitCanAttack", "UnitClassification", "UnitDebuff", "UnitExists", "UnitInParty", "UnitInRaid", "UnitIsDeadOrGhost", "UnitIsPlayer", "UnitIsUnit", "UnitLevel", "UnitName", "UnitPlayerControlled", "UnitReaction", "UnitThreatSituation",
 }

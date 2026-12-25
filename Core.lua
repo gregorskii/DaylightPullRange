@@ -95,6 +95,9 @@ local DEFAULTS = {
     radarCount = 5,         -- its rows
     radarSort = "near",     -- "near" (nearest first, fighting or not) | "pull" (fewest yards to spare)
     radarHideEmpty = true,  -- hidden while no unpulled mob is in sight
+    radarFly = true,        -- faded while you fly (a flying mount or a flight path)
+    -- The Nearby window's Opacity & fade: Daylight UI's own fade, as its frames have.
+    nearbyFade = { mode = "never", alpha = .25, opacity = 1, mouseover = true, delay = 2 },
     sound = false,          -- a sound when you step inside an unpulled mob's aggro radius
     soundKind = "warning",  -- "warning" | "ping"
     soundWhere = "any",     -- "any" | "instance" (dungeons and raids only)
@@ -1030,6 +1033,7 @@ end
 
 local function CloseWanted() return Get("callout") or Get("screenEdge") or Get("procFlare") end
 
+local FadeRadarSelf   -- set below, once the Nearby window's fade is registered
 local radarTick = CreateFrame("Frame")
 local radarElapsed = 0
 local function RadarUpdate()
@@ -1053,6 +1057,7 @@ local function RadarUpdate()
     if not want then radar:Hide(); return end
     PaintRadar(n, fightingUs)
     radar:SetShown(n > 0 or not Get("radarHideEmpty"))
+    if FadeRadarSelf then FadeRadarSelf() end
 end
 local edgeClock = 0
 radarTick:SetScript("OnUpdate", function(_, dt)
@@ -1074,6 +1079,30 @@ head:SetScript("OnClick", function()
     DB().radarFolded = not Folded() or nil
     RadarUpdate()
 end)
+
+-- Opacity & fade for the Nearby window: Daylight UI's fade (out of combat, in combat, until
+-- mouseover), and faded while you fly, when the ranges below you mean nothing.
+local function Flying()
+    local fly = type(IsFlying) == "function" and PlainBool(IsFlying())
+    local taxi = type(UnitOnTaxi) == "function" and PlainBool(UnitOnTaxi("player"))
+    return fly == true or taxi == true
+end
+local function FlyCap()
+    if not (Get("radarFly") and Flying()) then return nil end
+    local f = Get("nearbyFade")
+    return type(f) == "table" and tonumber(f.alpha) or .25
+end
+local okFade, faded = pcall(me.RegisterFade, { key = "nearby", frames = function() return { radar } end,
+    scope = ADDON, path = "nearbyFade", page = ADDON .. ".main", float = false,
+    cap = function() return FlyCap() end })
+local daylightFade = okFade and faded == true
+-- Without Daylight UI's fade (an older version), at least the flying fade.
+FadeRadarSelf = function()
+    if daylightFade then return end
+    local f = Get("nearbyFade")
+    local opacity = type(f) == "table" and tonumber(f.opacity) or 1
+    radar:SetAlpha(math.min(opacity, FlyCap() or opacity))
+end
 
 local okMover, moved = pcall(me.RegisterMover, radar, "nearby", "Pull Range: Nearby", RADAR_SPOT,
     { page = ADDON .. ".main", setting = "radar" })
@@ -1111,6 +1140,9 @@ end)
 -- ---------------------------------------------------------------------------------------------
 
 local function platesOff(get) return not get("plates") end
+local function radarOff(get) return not get("radar") end
+local function isBar(get) return get("plateStyle") == "bar" end
+local function fadeNever(get) return get("nearbyFade.mode") == "never" end
 
 local function Refresh()
     for frame, m in pairs(marks) do Layout(frame, m) end
@@ -1139,91 +1171,94 @@ DUI:RegisterModule(ADDON, {
                 { type = "text", label = "Daylight UI's Nameplates module is off, so there are no plates to mark. Turn it on under Nameplates; the Nearby window and tooltips work either way.",
                   hidden = function() return API.IsModuleEnabled("Nameplates") end },
                 { type = "toggle", key = "plates", label = "Danger marker on nameplates",
-                  desc = "A marker on each nearby enemy's nameplate: green when you're safely out of its aggro range, yellow when you're close to it, red inside it." },
+                  desc = "Green when you're safely out of a mob's aggro range, yellow when you're close, red inside it." },
                 { type = "dropdown", key = "plateStyle", label = "Marker",
-                  values = { orb = "Orb", dot = "Flat dot", bar = "Line under the plate" }, disabled = platesOff },
+                  values = { orb = "Orb", dot = "Flat dot", bar = "Line under the plate" }, order = { "orb", "dot", "bar" },
+                  disabled = platesOff },
                 { type = "dropdown", key = "plateSide", label = "Position",
-                  values = { left = "Left", right = "Right", top = "Above" },
-                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                  values = { left = "Left", right = "Right", top = "Above" }, order = { "left", "right", "top" },
+                  hidden = isBar, disabled = platesOff },
                 { type = "slider", key = "plateSize", label = "Size", min = 6, max = 28, step = 1, unit = "px",
-                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                  hidden = isBar, disabled = platesOff },
                 { type = "slider", key = "plateGap", label = "Gap from the bar", min = 0, max = 40, step = 1, unit = "px",
-                  desc = "Space between the health bar (or what Daylight UI shows beside it) and the marker.",
-                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
-                { type = "toggle", key = "plateText", label = "Show the distance",
-                  desc = "The range in yards beside the marker, in its color (\"25-28\").", disabled = platesOff },
-                { type = "toggle", key = "combatIcon", label = "Swords on mobs in a fight",
-                  desc = "Daylight UI's crossed swords in place of the marker: red when it's fighting you or your group, grey when it's someone else's.",
-                  disabled = function(get) return not get("plates") or get("plateStyle") == "bar" end },
-                { type = "toggle", key = "hideSafe", label = "Only when close",
-                  desc = "No marker while you're safely out of range: only yellow and red show.", disabled = platesOff },
-                { type = "toggle", key = "hideNeutral", label = "Skip neutral mobs",
-                  desc = "Yellow-named mobs never attack first, so they get no marker.", disabled = platesOff },
-                { type = "toggle", key = "pulse", label = "Pulse inside aggro range",
-                  desc = "The red marker breathes so it catches your eye.", disabled = platesOff },
+                  hidden = isBar, disabled = platesOff },
                 { type = "dropdown", key = "palette", label = "Colors",
                   values = { daylight = "Daylight UI's", bright = "Bright", colorblind = "Colorblind (blue / gold / magenta)" },
-                  disabled = platesOff },
+                  order = { "daylight", "bright", "colorblind" }, disabled = platesOff },
+                { type = "toggle", key = "plateText", label = "Show the distance",
+                  desc = "The range in yards beside the marker (\"25-28\").", disabled = platesOff },
+                { type = "toggle", key = "combatIcon", label = "Swords on mobs in a fight",
+                  desc = "Red when it's fighting you or your group, grey when it's someone else's.",
+                  hidden = isBar, disabled = platesOff },
+                { type = "toggle", key = "hideSafe", label = "Only when close",
+                  desc = "No marker while you're safely out of range.", disabled = platesOff },
+                { type = "toggle", key = "hideNeutral", label = "Skip neutral mobs",
+                  desc = "Yellow-named mobs never attack first.", disabled = platesOff },
+                { type = "toggle", key = "pulse", label = "Pulse inside aggro range", disabled = platesOff },
                 { type = "toggle", key = "replaceOrbs", label = "Hide AggroRange's own orbs",
-                  desc = "AggroRange is installed too: turns its nameplate orbs off while these markers show, so each plate gets one. Switching this off gives them back.",
+                  desc = "So each plate gets one marker. Switching this off gives them back.",
                   hidden = function() return type(AggroRangeDB) ~= "table" end, disabled = platesOff },
             } },
             { label = "Nearby window", switch = "radar", items = {
                 { type = "toggle", key = "radar", label = "Show the Nearby window",
-                  desc = "The unpulled mobs you're closest to pulling, with the yards you have to spare: for creeping past packs in a dungeon. Move it with /dui unlock." },
-                { type = "slider", key = "radarCount", label = "Mobs listed", min = 3, max = 10, step = 1,
-                  disabled = function(get) return not get("radar") end },
+                  desc = "The mobs around you with the yards you have to spare: for creeping past packs. /dui pull shows or hides it, /dui pull fold folds it; move it with /dui unlock." },
+                { type = "slider", key = "radarCount", label = "Mobs listed", min = 3, max = 10, step = 1, disabled = radarOff },
                 { type = "dropdown", key = "radarSort", label = "Order",
-                  values = { near = "Nearest", pull = "Closest to pulling" },
-                  desc = "Nearest: every mob by distance, fighting or not. Closest to pulling: the mobs you could still pull first, the one with the fewest yards to spare on top (a high-level or elite mob can pull from further away than a weak one nearer you), then the ones in the fight.",
-                  disabled = function(get) return not get("radar") end },
-                { type = "toggle", key = "radarHideEmpty", label = "Hide when nothing's close",
-                  disabled = function(get) return not get("radar") end },
-                { type = "text", label = "/dui pull shows or hides it; /dui pull fold folds it." },
+                  values = { near = "Nearest", pull = "Closest to pulling" }, order = { "near", "pull" },
+                  desc = "Nearest: every mob by distance. Closest to pulling: the fewest yards to spare first (a high-level mob can pull from further away), then the ones in the fight.",
+                  disabled = radarOff },
+                { type = "toggle", key = "radarHideEmpty", label = "Hide when nothing's close", disabled = radarOff },
+                { type = "toggle", key = "radarFly", label = "Fade while flying",
+                  desc = "On a flying mount or a flight path the window fades to its faded opacity: the ranges below you mean nothing up there.",
+                  disabled = radarOff },
+                { type = "dropdown", key = "nearbyFade.mode", label = "Visible",
+                  values = { never = "Always", ooc = "Fade out of combat", combat = "Fade in combat", always = "Fade until mouseover" },
+                  order = { "never", "ooc", "combat", "always" },
+                  desc = "Daylight UI's fade, as on its own frames.", disabled = radarOff },
+                { type = "slider", key = "nearbyFade.alpha", label = "Faded opacity", min = 0, max = .9, step = .05, unit = "%",
+                  hidden = function(get) return get("nearbyFade.mode") == "never" and not get("radarFly") end, disabled = radarOff },
+                { type = "slider", key = "nearbyFade.delay", label = "Delay", min = 0, max = 30, step = .5,
+                  desc = "Seconds before it fades.", hidden = fadeNever, disabled = radarOff },
+                { type = "toggle", key = "nearbyFade.mouseover", label = "Show on mouseover", hidden = fadeNever, disabled = radarOff },
             } },
-            { label = "Close to pulling", items = {
-                { type = "text", label = "For mobs that aren't fighting yet: a new pull, or an add in a fight." },
-                { type = "toggle", key = "growClose", label = "Bigger marker when close",
-                  desc = "The orb or dot grows in yellow and grows more in red, so the mob you're about to pull stands out.",
-                  disabled = function(get) return get("plateStyle") == "bar" end },
-                { type = "toggle", key = "screenEdge", label = "Glow at the screen's edges",
-                  desc = "The edges of the screen glow yellow as you near a mob's aggro radius, and red, breathing, once you're inside." },
-                { type = "slider", key = "edgeStrength", label = "Glow strength", min = 20, max = 100, step = 5, unit = "%",
-                  disabled = function(get) return not get("screenEdge") end },
-                { type = "dropdown", key = "edgeWhere", label = "Glow where",
-                  values = { any = "Anywhere", instance = "Dungeons and raids only" },
-                  disabled = function(get) return not get("screenEdge") end },
-                { type = "dropdown", key = "combatWarn", label = "In a fight",
-                  values = { red = "Red only: inside an add's radius", all = "Yellow and red", off = "Off" },
-                  desc = "Whether these warnings show while you're fighting, for a mob that would add. Red only keeps them quiet while you move about mid-pull, and loud when you step into another pack." },
-                { type = "toggle", key = "procFlare", label = "Proc Alert flare when inside",
-                  desc = "Daylight UI's Proc Alert flare around your character while you're inside a mob's aggro radius. Needs Proc Alerts on; it shares their space with your real procs." },
+            { label = "Warnings", items = {
+                { type = "text", label = "When you're about to pull a mob that isn't fighting yet: a new pack, or an add in a fight." },
                 { type = "toggle", key = "callout", label = "Warning on screen",
-                  desc = "The closest mob you're about to pull, in big letters near the top of the screen: PULL, edge or the yards you have left, with its name. Move it with /dui unlock." },
+                  desc = "PULL, edge or the yards you have left, with the mob's name, near the top of the screen. Move it with /dui unlock." },
+                { type = "toggle", key = "screenEdge", label = "Glow at the screen's edges",
+                  desc = "Yellow as you near a mob's aggro radius, red and breathing once you're inside." },
+                { type = "slider", key = "edgeStrength", label = "Glow strength", min = 20, max = 100, step = 5, unit = "%",
+                  hidden = function(get) return not get("screenEdge") end },
+                { type = "toggle", key = "sound", label = "Sound",
+                  desc = "Once, when you step inside a mob's aggro radius." },
+                { type = "dropdown", key = "soundKind", label = "Which sound",
+                  values = { warning = "Raid warning", ping = "Map ping" }, order = { "warning", "ping" },
+                  hidden = function(get) return not get("sound") end },
+                { type = "dropdown", key = "edgeWhere", label = "Glow and sound where",
+                  values = { any = "Anywhere", instance = "Dungeons and raids only" }, order = { "any", "instance" },
+                  get = function() return Get("edgeWhere") end,
+                  set = function(v) pcall(me.SetSetting, ADDON, "soundWhere", v); pcall(me.SetSetting, ADDON, "edgeWhere", v) end,
+                  default = function() return "any" end,
+                  hidden = function(get) return not get("screenEdge") and not get("sound") end },
+                { type = "toggle", key = "growClose", label = "Bigger marker when close",
+                  desc = "The nameplate marker grows in yellow, more in red.",
+                  hidden = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                { type = "toggle", key = "procFlare", label = "Proc Alert flare when inside",
+                  desc = "Daylight UI's Proc Alert flare around your character. Needs Proc Alerts on." },
+                { type = "dropdown", key = "combatWarn", label = "In a fight",
+                  values = { red = "Red only: inside an add's radius", all = "Yellow and red", off = "Off" }, order = { "red", "all", "off" },
+                  desc = "Red only keeps them quiet while you move about mid-pull, and loud when you step into another pack." },
             } },
-            { label = "Alert", items = {
-                { type = "toggle", key = "sound", label = "Sound when you step into aggro range",
-                  desc = "Plays once when you step inside the aggro radius of a mob that isn't fighting yet, for when your eyes are on the pack, not the plates." },
-                { type = "dropdown", key = "soundKind", label = "Sound",
-                  values = { warning = "Raid warning", ping = "Map ping" },
-                  disabled = function(get) return not get("sound") end },
-                { type = "dropdown", key = "soundWhere", label = "Where",
-                  values = { any = "Anywhere", instance = "Dungeons and raids only" },
-                  disabled = function(get) return not get("sound") end },
-            } },
-            { label = "Tooltips", items = {
-                { type = "toggle", key = "tooltip", label = "Aggro line on mob tooltips",
-                  desc = "Hovering an enemy shows its aggro radius and how far away you are." },
-            } },
-            { label = "When to warn", items = {
+            { label = "General", items = {
                 { type = "slider", key = "cautionBuffer", label = "Yellow margin", min = 2, max = 10, step = 1, unit = "yd",
                   desc = "Yellow starts this far outside a mob's aggro radius." },
                 { type = "toggle", key = "mountedBuffer", label = "Earlier warning when mounted",
-                  desc = "Adds 5 yards while you ride, since you close the gap faster." },
+                  desc = "5 yards more while you ride, since you close the gap faster." },
                 { type = "toggle", key = "inCombat", label = "In combat",
-                  desc = "Keep showing while you fight. A mob fighting you or your group shows red, one fighting someone else grey." },
-                { type = "toggle", key = "inRested", label = "In cities and inns",
-                  desc = "Off, nothing shows while you're resting." },
+                  desc = "Keep showing while you fight: a mob on you or your group red, someone else's grey." },
+                { type = "toggle", key = "inRested", label = "In cities and inns" },
+                { type = "toggle", key = "tooltip", label = "Aggro line on mob tooltips",
+                  desc = "Its aggro radius and how far away you are." },
             } },
           } },
     } },

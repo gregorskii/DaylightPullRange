@@ -134,6 +134,19 @@ check("level beside the name", s:find("33+", 1, true) ~= nil and s:find("Mob nam
 check("yards to spare", s:find("+14 yd", 1, true) ~= nil, s)
 check("straddling the edge says edge", s:find("edge", 1, true) ~= nil, s)
 check("elite marked", s:find("33+", 1, true) ~= nil, s)
+-- Fade while flying (without Daylight UI's fade engine): faded to its faded opacity up there,
+-- back down on the ground; off, it stays.
+IsFlying = function() return true end
+Env.module.OnSettingChanged()
+check("flying: the Nearby window fades", W._alpha == .25, W._alpha)
+Env.settings.radarFly = false
+Env.module.OnSettingChanged()
+check("Fade while flying off: it stays", W._alpha == 1, W._alpha)
+Env.settings.radarFly = nil
+IsFlying = function() return false end
+Env.module.OnSettingChanged()
+check("landed: back to full", W._alpha == 1, W._alpha)
+IsFlying = nil
 -- Order. Plate 3 is nearest (20 yd), then 2 (26), then 1 (36). Made level 45, plate 1 has a
 -- 42.5 yd radius: the fewest yards to spare, though it's the furthest.
 Env.levels = { nameplate1 = 45 }

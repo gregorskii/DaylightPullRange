@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.7-alpha] - 2026-12-25
+
+- **Simpler settings:** four cards (Nameplates, Nearby window, Warnings, General) instead of six;
+  rows that only matter for another choice stay hidden until they do (the dot's position and size
+  with the line marker, the glow strength, which sound). The glow and the sound share one "where".
+- **Nearby window, Fade while flying** (on to start): on a flying mount or a flight path it fades
+  to its faded opacity, and comes back when you land.
+- **Nearby window, Opacity & fade:** Daylight UI's own fade, as on its frames: always, fade out of
+  combat, in combat or until mouseover, with the faded opacity, delay and mouseover.
+
 ## [0.1.6-alpha] - 2026-12-24
 
 - **Fixed:** in a dungeon fight a mob right in front of you could read **30+**. When the game
