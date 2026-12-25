@@ -123,8 +123,17 @@ DaylightUI = {
 Env.rangeCalls = 0
 local lrc = { GetRange = function(_, u)
     Env.rangeCalls = Env.rangeCalls + 1
+    if Env.rangeBlocked then return 30, nil end   -- every check "out of range": LRC's longest
     local d = Env.dist + (Env.offs[u] or 0)
     return d - 2, d + 1
+end }
+-- The player's own spells, asked when a reading is open-ended: a plain answer unless the game
+-- has stopped answering (Env.rangeBlocked: nil, or Env.SECRET with Env.rangeSecret).
+UnitClass = function() return "Priest", "PRIEST" end
+IsPlayerSpell = function() return true end
+C_Spell = { IsSpellInRange = function()
+    if Env.rangeBlocked then if Env.rangeSecret then return Env.SECRET end return nil end
+    return false
 end }
 LibStub = function() return lrc end
 

@@ -29,5 +29,5 @@ jobs:
           tools/notes.sh "$version" > dist/notes.md
           pre=""
           case "$version" in *-*) pre="--prerelease" ;; esac   # v0.1.0-alpha: a pre-release
-          gh release create "$GITHUB_REF_NAME" "dist/DaylightPullRange-$version.zip" \
+          gh release create "$GITHUB_REF_NAME" "dist/DaylightPullRange-$version-forever.zip" \
             --title "Pull Range (DaylightUI Plugin) $version" --notes-file dist/notes.md --verify-tag $pre

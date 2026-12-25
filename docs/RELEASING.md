@@ -3,7 +3,7 @@
 1. Update `CHANGELOG.md`: move *Unreleased* into a new `## [x.y.z] - YYYY-MM-DD` section.
 2. Check: `tests/run.sh`, `luacheck .`, and a run in the game (`tools/install.sh`).
 3. Commit, then tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
-4. The **Release** workflow tests, builds `DaylightPullRange-X.Y.Z.zip` (version filled in) and
+4. The **Release** workflow tests, builds `DaylightPullRange-X.Y.Z-forever.zip` (version filled in) and
    makes the GitHub release with the changelog's notes.
 5. **CurseForge** (by hand, as for BiS Path: Forever isn't a game version the packagers know):
    upload the zip from the GitHub release.

@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.6-alpha] - 2026-12-24
+
+- **Fixed:** in a dungeon fight a mob right in front of you could read **30+**. When the game
+  stops answering range checks, a mob in the fight now keeps its swords without a distance
+  instead of a made-up one, and a mob that isn't fighting isn't guessed at.
+- **`/dui pull debug`:** prints what the game answers about your target's range, for bug reports.
+- Release zips are now named `DaylightPullRange-<version>-forever.zip`.
 
 ## [0.1.5-alpha] - 2026-12-22
 

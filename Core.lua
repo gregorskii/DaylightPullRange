@@ -153,14 +153,77 @@ end
 
 local LRC = LibStub("LibRangeCheck-3.0", true)
 
--- minDist, maxDist, estDist, text; nil when the game gives no bracket.
+-- The game can stop answering range questions (in a dungeon fight its answers can come back
+-- secret or empty). LibRangeCheck then reads every check as "out of range" and reports its
+-- longest one ("30+") however close the mob is. So an open-ended reading is checked against a
+-- few of the player's own ranged spells: when none of them gets a plain yes or no, the distance
+-- is unknown, not far.
+local PROBES = {
+    PRIEST = { 589, 585, 8092, 5019 },   -- Shadow Word: Pain, Smite, Mind Blast, Shoot
+    MAGE = { 133, 116, 5143, 5019 },     -- Fireball, Frostbolt, Arcane Missiles, Shoot
+    WARLOCK = { 686, 172, 5019 },        -- Shadow Bolt, Corruption, Shoot
+    HUNTER = { 75, 1978, 3044 },         -- Auto Shot, Serpent Sting, Arcane Shot
+    DRUID = { 5176, 8921 },              -- Wrath, Moonfire
+    SHAMAN = { 403, 8042 },              -- Lightning Bolt, Earth Shock
+    PALADIN = { 879, 20271 },            -- Exorcism, Judgement
+    ROGUE = { 2764, 3018 },              -- Throw, Shoot
+    WARRIOR = { 2764, 3018, 355 },       -- Throw, Shoot, Taunt
+}
+local PLAYER_CLASS = select(2, pcall(function() return select(2, _G.UnitClass("player")) end))
+
+local function SpellKnown(id)
+    for _, fn in ipairs({ _G.IsPlayerSpell, _G.IsSpellKnown }) do
+        if type(fn) == "function" then
+            local ok, v = pcall(fn, id)
+            if ok and PlainBool(v) then return true end
+        end
+    end
+    return false
+end
+
+-- "yes", "no", "secret" or nil (no answer) for one spell on the unit.
+local function SpellRangeAnswer(id, unit)
+    local ok, v
+    local CS = _G.C_Spell
+    if type(CS) == "table" and type(CS.IsSpellInRange) == "function" then
+        ok, v = pcall(CS.IsSpellInRange, id, unit)
+    elseif type(_G.IsSpellInRange) == "function" and type(GetSpellInfo) == "function" then
+        local name = GetSpellInfo(id)
+        if not name then return nil end
+        ok, v = pcall(_G.IsSpellInRange, name, unit)
+    end
+    if not ok then return nil end
+    if Secret(v) then return "secret" end
+    if v == true or v == 1 then return "yes" end
+    if v == false or v == 0 then return "no" end
+    return nil
+end
+
+-- True when the player knows a probe spell and the game answers none of them plainly.
+local function RangeBlocked(unit)
+    local asked = false
+    for _, id in ipairs(PROBES[PLAYER_CLASS] or {}) do
+        if SpellKnown(id) then
+            asked = true
+            local a = SpellRangeAnswer(id, unit)
+            if a == "yes" or a == "no" then return false end
+        end
+    end
+    return asked
+end
+
+-- minDist, maxDist, estDist, text, shortText; nil when the game gives no bracket (or won't
+-- answer, see above).
 local function Range(unit)
     local ok, mn, mx = pcall(LRC.GetRange, LRC, unit)
     if not ok then return nil end
     mn, mx = PlainNumber(mn), PlainNumber(mx)
     if mn == nil and mx == nil then return nil end
     mn, mx = mn or 0, mx or 100
-    if mx >= 100 then return mn, mx, mn, (">%d yds"):format(mn), mn .. "+" end
+    if mx >= 100 then
+        if RangeBlocked(unit) then return nil end
+        return mn, mx, mn, (">%d yds"):format(mn), mn .. "+"
+    end
     return mn, mx, (mn + mx) / 2, ("~%d-%d yds"):format(mn, mx), mn .. "-" .. mx
 end
 
@@ -227,7 +290,13 @@ local function ReadNow(unit)
     local aggressive = reaction == nil or reaction <= 2
     local radius = Radius(unit)
     local minD, maxD, est, text, short = Range(unit)
-    if not minD then return nil end
+    if not minD then
+        -- No distance: a mob already in the fight still gets its swords (red on us, grey on
+        -- someone else), just without yards; one that isn't fighting can't be judged.
+        if not fighting then return nil end
+        local huge = math.huge
+        return OnUs(unit) and "DANGER" or "BUSY", radius, huge, huge, huge, nil, true, nil, true
+    end
     -- A mob in a fight: red when it's on you, your pet or your group; grey ("BUSY") when it's
     -- someone else's, since a mob already fighting won't come for you just for walking past.
     local state
@@ -1165,6 +1234,28 @@ local function SetOption(key, value)
     pcall(me.SetSetting, ADDON, key, value)
     Refresh()
 end
+-- /dui pull debug: what the game answers about the target's range, for bug reports.
+local function Describe(v)
+    if Secret(v) then return "secret" end
+    return tostring(v)
+end
+local function DebugRange(unit)
+    if not UnitExists(unit) then Say("debug: target a mob first.") return end
+    local ok, mn, mx = pcall(LRC.GetRange, LRC, unit)
+    local fight = PlainBool(_G.InCombatLockdown and _G.InCombatLockdown())
+    Say(("debug: LibRangeCheck %s, %s | in combat %s | dungeon or raid %s | class %s"):format(
+        ok and Describe(mn) or "error", ok and Describe(mx) or Describe(mn),
+        tostring(fight), tostring(InDungeonOrRaid()), tostring(PLAYER_CLASS)))
+    local parts = {}
+    for _, id in ipairs(PROBES[PLAYER_CLASS] or {}) do
+        local name = (type(GetSpellInfo) == "function" and GetSpellInfo(id)) or tostring(id)
+        parts[#parts + 1] = ("%s %s"):format(tostring(name),
+            SpellKnown(id) and (SpellRangeAnswer(id, unit) or "no answer") or "not known")
+    end
+    Say("debug: spells: " .. (#parts > 0 and table.concat(parts, ", ") or "none for this class"))
+    local minD, _, _, text = Range(unit)
+    Say("debug: shown as " .. (minD and tostring(text) or "unknown (no distance)"))
+end
 local okCmd, cmd = pcall(me.RegisterCommand, "pull", function(rest)
     local word = (type(rest) == "string" and rest or ""):lower():match("^%s*(%S*)")
     if word == "" or word == "toggle" then
@@ -1176,8 +1267,10 @@ local okCmd, cmd = pcall(me.RegisterCommand, "pull", function(rest)
         RadarUpdate()
     elseif word == "options" or word == "config" then
         pcall(API.OpenOptions, ADDON .. ".main")
+    elseif word == "debug" then
+        DebugRange("target")
     else
-        Say("/dui pull: show or hide the Nearby window. Also: on, off, fold, options.")
+        Say("/dui pull: show or hide the Nearby window. Also: on, off, fold, options, debug (the target's range readings).")
     end
 end, "Pull Range: show or hide the Nearby window (on, off, fold, options)")
 if not okCmd or cmd == false then Say("/dui pull is taken by another plugin; use the settings instead.") end

@@ -323,5 +323,40 @@ check("hidden name still shown", nameShown)
 Env.secretNames = false
 Env.secret = false
 
+-- The game stops answering range in a dungeon fight: LibRangeCheck says "30+" for a mob right
+-- in front of you. A mob in the fight keeps its swords without a distance; one that isn't
+-- fighting isn't guessed at.
+local function plateText(fighting)
+    Env.fighting, Env.onUs = fighting, fighting
+    local p = plateAt(30)
+    return p
+end
+Env.rangeBlocked = true
+t = plateText(true)
+check("blocked range: no fake 30+", t._shown ~= true or t._text ~= "30+", t._text)
+check("blocked range: still red in the fight", rgb(t._rgb) == "1,0,0", rgb(t._rgb))
+Env.rangeSecret = true
+later()
+ok, err = pcall(plateText, true)
+check("secret range answers don't error", ok, err)
+later(); rows = {}
+ok, err = pcall(Env.tooltip, lines, { unit = "mouseover" })
+check("blocked range tooltip doesn't error", ok, err)
+check("blocked range: no distance row", rows[2] == nil, rows[2])
+Env.rangeSecret = nil
+later()
+Env.fighting, Env.onUs = false, false
+ok, err = pcall(function() Env.module.OnSettingChanged() end)
+check("blocked range Nearby doesn't error", ok, err)
+Env.rangeBlocked = nil
+-- A plain "out of range" from the game: the open-ended reading stands.
+later()
+local lrcFar = LibStub().GetRange
+LibStub().GetRange = function() return 40, nil end
+t = plateText(false)
+check("really far still says 40+", t._text == "40+", t._text)
+LibStub().GetRange = lrcFar
+later()
+
 print(("%d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end
