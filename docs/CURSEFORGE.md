@@ -23,17 +23,18 @@ Made for creeping through dungeons and around packs: every enemy nameplate shows
 - The orb grows as you near a mob's aggro radius, more in red.
 - A big warning near the top of the screen names the closest mob you're about to pull, with `PULL`, `edge` or the yards you have left. Move it with `/dui unlock`.
 - The edges of the screen glow yellow as you near a mob, and red, breathing, once you're inside.
+- An **arrow around your character** (or a soft glow on Healer Auras' ring, or both) pointing at the mob you're about to pull, in its yellow or red. In dungeons, where the game won't tell add-ons where a nameplate is, a line from you to the mob instead.
 - Optionally, Daylight UI's Proc Alert flare around your character while you're inside.
 - In a fight, the same warnings catch adds: red only by default (you've stepped inside another pack's radius), or yellow and red, or off.
 
 **And**
 - The aggro radius and your distance on mob tooltips.
-- An optional sound when you step inside a mob's aggro radius.
+- An optional sound when you step inside a mob's aggro radius (once, not again until you've been clear a few seconds, never mid-fight).
 - `/dui pull` shows or hides the Nearby window (also `fold` and `options`), handy in a macro.
 
 ## Settings
 
-`/dui` → **Plugins → Pull Range**: marker style (orb, flat dot or line), position, size, distance text, colors (Daylight UI's, bright or colorblind), neutral mobs, the swords, the Nearby window, the alert, the close-to-pulling warnings (bigger orb, on-screen warning, edge glow and its strength, Proc Alert flare), the yellow margin, an earlier warning when mounted, and whether to show in a fight and in cities.
+`/dui` → **Plugins → Pull Range**: marker style (orb, flat dot or line), position, size, distance text, colors (Daylight UI's, bright or colorblind), neutral mobs, the swords, the Nearby window, the alert, the close-to-pulling warnings (bigger orb, on-screen warning, edge glow and its strength, Proc Alert flare), the yellow margin, an earlier warning when mounted, the arrow (look, distance, size), and whether to show in a fight and in cities. A live preview at the top switches between the nameplates, the arrow, the Nearby window and the warning.
 
 ## How it works
 

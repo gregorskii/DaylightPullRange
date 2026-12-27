@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.1.8-alpha] - 2026-12-26
+
+- **Point toward the mob** (Warnings, on to start): around your character, toward the mob you're
+  about to pull, in its yellow or red, breathing inside its radius. **Look**: an arrow, a glow on the
+  ring (a soft arc of light facing the mob), or both; **Arrow distance** and **Size**. With Healer Auras on
+  it sits just outside Healer Auras' ring; otherwise around Daylight UI's proc alerts. It shows while
+  the mob's nameplate is on screen (the game gives add-ons no mob positions, only nameplates').
+- **In dungeons, a line instead of the arrow:** there the game won't tell add-ons where a nameplate
+  is on screen, so the arrow can't be aimed. Instead a line runs from your character to the mob's
+  nameplate, clear at your end and solid at the mob's, in its yellow or red. The game draws it
+  pinned at both ends, so nothing has to read a position.
+- **Live preview** at the top of the settings page, with chips to switch between **Nameplates**
+  (three sample plates with your marker), **Arrow**, **Nearby** and **Warning** (with the edge glow),
+  so each can be set up without moving the settings window to see the real one. It redraws as you
+  change a setting, and a click on a piece jumps to its settings. The page header's **Test frame**
+  switch shows the Nearby window, the warning and the arrow on screen with samples.
+- **Fixed: the alert sound going off over and over in dungeons** (Scholomance's packed rooms). It
+  told mobs apart by nameplate and name, and in dungeons the game hides names and reshuffles
+  nameplates, so the same mobs kept counting as new. Now it plays once when you step inside a red
+  radius, and again only after you've been clear for 3 seconds. Never during a fight.
+- **`/dui pull debug`** also tells you about the arrow: the mob it picked, whether the game said
+  where its nameplate is, and where it thinks you are.
+
 ## [0.1.7-alpha] - 2026-12-25
 
 - **Simpler settings:** four cards (Nameplates, Nearby window, Warnings, General) instead of six;

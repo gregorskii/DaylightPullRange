@@ -281,15 +281,19 @@ tick(15)
 check("sound on stepping in", #Env.sounds == 1, #Env.sounds)
 tick(15); tick(15)
 check("no repeat while inside", #Env.sounds == 1, #Env.sounds)
-Env.now = Env.now + 3; tick(30); tick(15)
+tick(30); tick(15)
+check("not again after stepping out only briefly", #Env.sounds == 1, #Env.sounds)
+for _ = 1, 40 do tick(15) end
+check("no repeat over ten seconds inside (a dungeon's reshuffled plates)", #Env.sounds == 1, #Env.sounds)
+tick(30); Env.now = Env.now + 3; tick(30); tick(15)
 check("again after stepping out and back", #Env.sounds == 2, #Env.sounds)
 
 -- Dungeons and raids only: quiet in the open world, plays in a dungeon.
 Env.settings.soundWhere = "instance"
-Env.now = Env.now + 3; tick(30); tick(15)
+tick(30); Env.now = Env.now + 3; tick(30); tick(15)
 check("dungeons only: quiet outside", #Env.sounds == 2, #Env.sounds)
 Env.instance = "party"
-Env.now = Env.now + 3; tick(30); tick(15)
+tick(30); Env.now = Env.now + 3; tick(30); tick(15)
 check("dungeons only: plays in a dungeon", #Env.sounds == 3, #Env.sounds)
 Env.instance, Env.settings.soundWhere = nil, nil
 Env.settings.sound = nil
@@ -370,6 +374,30 @@ t = plateText(false)
 check("really far still says 40+", t._text == "40+", t._text)
 LibStub().GetRange = lrcFar
 later()
+
+-- The settings page's live preview: three sample plates and the arrow, drawn without an error.
+do
+    local page = Env.module.options.pages[1]
+    local ok, smp = pcall(page.sample, CreateFrame("Frame"))
+    check("the settings preview builds", ok and type(smp) == "table", tostring(smp))
+    local okR, h = pcall(smp.Refresh, 600)
+    check("the settings preview draws", okR and h == 150, tostring(h))
+    check("Test frame switch on the page", page.preview and page.preview[1] == "plugin.DaylightPullRange.pull")
+    -- Chips switch between the pieces, one always on, Nameplates to start.
+    local views = smp.Views()
+    check("preview chips: four pieces", #views == 4 and views[4].key == "plates" and views[4].on, #views)
+    check("preview chips: one view always on", smp.viewsExclusive == true)
+    for _, key in ipairs({ "arrow", "nearby", "warning", "plates" }) do
+        smp.SetView(key, true)
+        local okV, hv = pcall(smp.Refresh, 600)
+        check("the " .. key .. " view draws", okV and type(hv) == "number" and hv > 0, tostring(hv))
+        local parts = smp.Parts()
+        check("the " .. key .. " view: clickable to its settings", #parts >= 1 and #parts[1].keys > 0, #parts)
+    end
+    smp.SetView("nearby", true)
+    check("the Nearby view's first click goes to its settings", smp.Parts()[1].keys[1] == "radar")
+    smp.SetView("plates", true)
+end
 
 print(("%d passed, %d failed"):format(passed, failed))
 if failed > 0 then os.exit(1) end

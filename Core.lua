@@ -41,7 +41,6 @@ local UnitThreatSituation = Wrap(_G.UnitThreatSituation, PlainNumber)
 local UnitReaction = Wrap(_G.UnitReaction, PlainNumber)
 local UnitLevel = Wrap(_G.UnitLevel, PlainNumber)
 local UnitClassification = Wrap(_G.UnitClassification, PlainString)
-local UnitName = Wrap(_G.UnitName, PlainString)
 local UnitDebuff = Wrap(_G.UnitDebuff, PlainString)
 local IsResting = Wrap(_G.IsResting, PlainBool)
 local IsMounted = Wrap(_G.IsMounted, PlainBool)
@@ -73,6 +72,8 @@ if not (LibStub and LibStub("LibRangeCheck-3.0", true)) then
 end
 
 local floor, sin, pcall, type, pairs, next = math.floor, math.sin, pcall, type, pairs, next
+-- The angle from x, y (math.atan2 in the game's Lua 5.1; newer Luas fold it into math.atan).
+local atan2 = math.atan2 or math.atan
 
 local DEFAULTS = {
     plates = true,          -- a marker on enemy nameplates
@@ -107,6 +108,10 @@ local DEFAULTS = {
     edgeStrength = 60,      -- how strong that glow is, %
     edgeWhere = "any",      -- "any" | "instance" (dungeons and raids only)
     procFlare = false,      -- ...and a Daylight UI Proc Alert flare while you're inside
+    pointer = true,         -- ...and an arrow around you toward that mob (on Healer Auras' ring when it's on)
+    pointerLook = "both",   -- "arrow" | "glow" (a soft arc on the ring) | "both"
+    pointerGap = 28,        -- the arrow's distance past Healer Auras' ring (or the circle around you), px
+    pointerSize = 26,       -- the arrow's size, px (the glow is wider)
     combatWarn = "red",     -- those warnings in a fight, for adds: "red" (inside only) | "all" | "off"
     combatIcon = true,      -- crossed swords in place of the marker on a mob in a fight
 }
@@ -842,7 +847,9 @@ local SAMPLE = {
 
 local function Previewing()
     local ok, on = pcall(me.IsPreviewing, "nearby")
-    return ok and on
+    if ok and on then return true end
+    local okT, test = pcall(me.IsPreviewing, "pull")
+    return okT and test
 end
 
 local function PaintRadar(n, fightingUs, preview)
@@ -919,24 +926,29 @@ local function PaintRadar(n, fightingUs, preview)
     Resize(shown)
 end
 
--- The alert: one sound when you step inside the aggro radius of an unpulled mob that wasn't red
--- the tick before, at most every 2 seconds.
+-- The alert: one sound when you step inside the aggro radius of an unpulled mob, then quiet until
+-- you've been clear of every red radius for REARM seconds. It doesn't tell mobs apart: in a
+-- dungeon the game hides their names and reshuffles nameplate slots as plates come and go, so
+-- "a mob that wasn't red before" kept turning up in a packed room (Scholomance), dinging every
+-- couple of seconds. Never in a fight: you've already pulled.
 local SOUNDS = { warning = 8959, ping = 3175 }   -- the raid warning horn, the map ping
-local ALERT_GAP = 2
-local red, lastAlert = {}, -ALERT_GAP
+local REARM = 3
+local armed, clearSince = true, nil
 local function CheckAlert(n)
-    local now, fresh, still = GetTime(), false, {}
+    local now, inside = GetTime(), false
     for i = 1, n do
         local e = seen[i]
-        if e.aggressive and not e.fighting and e.state == "DANGER" then
-            local key = e.unit .. (UnitName(e.unit) or "")
-            still[key] = true
-            if not red[key] then fresh = true end
-        end
+        if e.aggressive and not e.fighting and e.state == "DANGER" then inside = true; break end
     end
-    red = still
-    if fresh and now - lastAlert >= ALERT_GAP then
-        lastAlert = now
+    if PlainBool(UnitAffectingCombat("player")) then armed, clearSince = false, nil; return end
+    if not inside then
+        clearSince = clearSince or now
+        if now - clearSince >= REARM then armed = true end
+        return
+    end
+    clearSince = nil
+    if armed then
+        armed = false
         pcall(PlaySound, SOUNDS[Get("soundKind")] or SOUNDS.warning, "Master")
     end
 end
@@ -1024,14 +1036,192 @@ local function UpdateFlare(e)
     if not want and flareUp then pcall(me.HideProcAlert, "pull"); flareUp = false end
 end
 
+-- The way to the mob you're closest to pulling: an arrow around your character, toward its
+-- nameplate. Just outside Healer Auras' ring when that's on (its center is where you put your
+-- character), else around Daylight UI's proc alerts (also on your character), else the screen's
+-- middle. The game gives add-ons no mob positions, only where nameplates are on screen, so it shows
+-- only while the mob's nameplate does.
+local pointer = CreateFrame("Frame", nil, UIParent)
+pointer:SetFrameStrata("MEDIUM")
+pointer:SetSize(26, 26)
+pointer:EnableMouse(false)
+pointer:Hide()
+local pointerTex = pointer:CreateTexture(nil, "OVERLAY")
+pointerTex:SetAllPoints(pointer)
+-- The glow: a soft arc of light on the ring itself, facing the mob, like Healer Auras' glow.
+local pointerGlow = CreateFrame("Frame", nil, UIParent)
+pointerGlow:SetFrameStrata("MEDIUM")
+pointerGlow:EnableMouse(false)
+pointerGlow:Hide()
+local glowTex = pointerGlow:CreateTexture(nil, "ARTWORK")
+glowTex:SetAllPoints(pointerGlow)
+glowTex:SetBlendMode("ADD")
+glowTex:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\pointer-glow.png")
+pointerTex:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\pointer.png")
+local pointerUnit, pointerAngle
+-- The tether: where the game won't let add-ons read where a nameplate is (in dungeons, asking
+-- errors), a line the game draws itself from your character to the mob's plate, clear at your end
+-- and solid at the mob's. Nothing reads a position: the line is just pinned at both ends.
+local tether = { holder = CreateFrame("Frame", nil, UIParent) }
+tether.holder:SetFrameStrata("MEDIUM")
+tether.holder:EnableMouse(false)
+tether.holder:SetAllPoints(UIParent)
+tether.holder:Hide()
+tether.line = tether.holder.CreateLine and tether.holder:CreateLine(nil, "OVERLAY") or nil
+if tether.line then
+    tether.line:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\pointer-tether.png")
+end
+function tether.Show(anchor, plate, size)
+    local line = tether.line
+    if not (line and plate) then return false end
+    local ok = pcall(function()
+        line:ClearAllPoints()
+        line:SetStartPoint("CENTER", anchor, 0, 0)
+        line:SetEndPoint("CENTER", plate, 0, 0)
+        line:SetThickness(math.max(3, size * 0.3))
+    end)
+    tether.holder:SetShown(ok)
+    return ok
+end
+local function Num(v) if Secret(v) or type(v) ~= "number" then return nil end return v end
+local function Center(frame)
+    if type(frame) ~= "table" or not frame.GetCenter then return nil end
+    local ok, x, y = pcall(frame.GetCenter, frame)
+    local okS, scale = pcall(frame.GetEffectiveScale, frame)
+    x, y, scale = ok and Num(x), ok and Num(y), okS and Num(scale)
+    if not (x and y and scale) then return nil end
+    return x * scale, y * scale
+end
+-- Where a mob's nameplate is on screen. In dungeons the game can keep the plate's own spot hidden
+-- (a secret), so try, in turn: Daylight UI's plate, our marker on it, the game's plate, its unit
+-- frame. Also says why none worked ("secret" or "none"), for /dui pull debug.
+local function PlateCenter(unit)
+    local tries, why = {}, "none"
+    for frame, u in pairs(plates) do
+        if u == unit then tries[#tries + 1] = frame; tries[#tries + 1] = marks[frame] end
+    end
+    local find = C_NamePlate and C_NamePlate.GetNamePlateForUnit
+    if find then
+        local ok, plate = pcall(find, unit)
+        if ok and type(plate) == "table" then
+            tries[#tries + 1] = plate
+            tries[#tries + 1] = rawget(plate, "UnitFrame")
+        end
+    end
+    for _, f in ipairs(tries) do
+        local x, y = Center(f)
+        if x then return x, y end
+        if type(f) == "table" and f.GetCenter then
+            local ok, rx = pcall(f.GetCenter, f)
+            if ok and Secret(rx) then why = "secret" end
+        end
+    end
+    return nil, nil, why, #tries, tries
+end
+-- Where you are on screen, and the circle around you: Healer Auras' ring when it's on.
+local function CharacterSpot()
+    local ha = _G.DaylightHealerAuraCenter
+    if ha and ha:IsVisible() then
+        local ok, r = pcall(DUI.Get, DUI, "DaylightHealerAuras", "layout.radius")
+        return ha, (ok and Num(r) or 120)
+    end
+    local ok, procs = pcall(API.GetFrame, "procs")
+    if ok and procs then return procs, 90 end
+    return UIParent, 120
+end
+local function Look()
+    local l = Get("pointerLook")
+    if l == "arrow" or l == "glow" then return l end
+    return "both"
+end
+local function PlacePointer()
+    local anchor, r = CharacterSpot()
+    local cx, cy = Center(anchor)
+    if not cx then pointer:Hide(); pointerGlow:Hide(); tether.holder:Hide(); return end
+    local a = pointerAngle
+    if pointerUnit then
+        local px, py, _, tried, frames = PlateCenter(pointerUnit)
+        if not px then
+            pointer:Hide(); pointerGlow:Hide()
+            local plate = frames and frames[1]
+            if not ((tried or 0) > 0 and tether.Show(anchor, plate, tonumber(Get("pointerSize")) or DEFAULTS.pointerSize)) then
+                tether.holder:Hide()
+            end
+            return
+        end
+        tether.holder:Hide()
+        a = atan2(py - cy, px - cx)
+    end
+    if not a then pointer:Hide(); pointerGlow:Hide(); tether.holder:Hide(); return end
+    local okA, as = pcall(anchor.GetEffectiveScale, anchor)
+    as = okA and Num(as) or 1
+    local okU, us = pcall(UIParent.GetEffectiveScale, UIParent)
+    us = okU and Num(us) or 1
+    local look = Look()
+    local size = tonumber(Get("pointerSize")) or DEFAULTS.pointerSize
+    -- The art points up (the arrow) or bulges up (the glow); the game turns a texture counterclockwise.
+    local function at(f, tex, radius, w, h)
+        f:SetSize(w, h)
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", UIParent, "BOTTOMLEFT", (cx + math.cos(a) * radius * as) / us, (cy + math.sin(a) * radius * as) / us)
+        pcall(tex.SetRotation, tex, a - math.pi / 2)
+        f:Show()
+    end
+    if look ~= "glow" then
+        at(pointer, pointerTex, r + (tonumber(Get("pointerGap")) or DEFAULTS.pointerGap), size, size)
+    else
+        pointer:Hide()
+    end
+    if look ~= "arrow" then
+        at(pointerGlow, glowTex, r, size * 4, size * 2)
+    else
+        pointerGlow:Hide()
+    end
+end
+local pointerClock = 0
+-- One clock for both (the arrow may be off while the glow shows).
+local pointerDriver = CreateFrame("Frame")
+pointerDriver:Hide()
+pointerDriver:SetScript("OnUpdate", function(_, dt)
+    PlacePointer()
+    if pointer.pulsing then
+        pointerClock = pointerClock + dt
+        local k = 0.6 + 0.4 * sin(pointerClock * 6)
+        pointer:SetAlpha(k)
+        pointerGlow:SetAlpha(k)
+        tether.holder:SetAlpha(k)
+    end
+end)
+-- e: the mob (nil hides it); sample: an angle for the settings preview.
+local function UpdatePointer(e, sample)
+    if not Get("pointer") or not (e or sample) then
+        pointerUnit, pointerAngle = nil, nil
+        pointer:Hide()
+        pointerGlow:Hide()
+        tether.holder:Hide()
+        pointerDriver:Hide()
+        return
+    end
+    local r, g, b = StateColor(e and e.state or "CAUTION", e and e.radius, e and e.minD)
+    pointerTex:SetVertexColor(r, g, b)
+    glowTex:SetVertexColor(r, g, b)
+    if tether.line then tether.line:SetVertexColor(r, g, b) end
+    pointerUnit, pointerAngle = e and e.unit or nil, sample
+    pointer.pulsing = e and e.state == "DANGER" and Get("pulse") or false
+    if not pointer.pulsing then pointer:SetAlpha(1); pointerGlow:SetAlpha(1); tether.holder:SetAlpha(1) end
+    pointerDriver:Show()
+    PlacePointer()
+end
+
 local function UpdateClose(n)
     local e = n and Closest(n) or nil
     UpdateWarning(e)
     UpdateEdge(e)
     UpdateFlare(e)
+    UpdatePointer(e)
 end
 
-local function CloseWanted() return Get("callout") or Get("screenEdge") or Get("procFlare") end
+local function CloseWanted() return Get("callout") or Get("screenEdge") or Get("procFlare") or Get("pointer") end
 
 local FadeRadarSelf   -- set below, once the Nearby window's fade is registered
 local radarTick = CreateFrame("Frame")
@@ -1041,6 +1231,7 @@ local function RadarUpdate()
     local close = CloseWanted()
     if Previewing() then
         UpdateEdge(nil); UpdateFlare(nil)
+        UpdatePointer(nil, math.rad(50))
         if want then PaintRadar(0, 0, true); radar:Show() else radar:Hide() end
         if warning then
             local r, g, b = StateColor("CAUTION")
@@ -1050,7 +1241,7 @@ local function RadarUpdate()
         end
         return
     end
-    if Paused() or not (want or sound or close) then radar:Hide(); UpdateClose(nil); red = {}; return end
+    if Paused() or not (want or sound or close) then radar:Hide(); UpdateClose(nil); return end
     local n, fightingUs = Gather()
     if sound and (Get("soundWhere") ~= "instance" or InDungeonOrRaid()) then CheckAlert(n) end
     UpdateClose(close and n or nil)
@@ -1111,6 +1302,9 @@ local okWarn, warned = pcall(me.RegisterMover, warn, "warning", "Pull Range: War
     { page = ADDON .. ".main", setting = "callout" })
 if not okWarn or warned == false then Say("couldn't give the warning a handle in /dui unlock.") end
 me.On("UnlockChanged", function() RadarUpdate() end)
+-- A part of Daylight UI's test mode (the settings page's Test frame switch, /dui test).
+pcall(me.RegisterTestPart, "pull", "Pull Range")
+pcall(me.On, "TestModeChanged", function() RadarUpdate() end)
 
 -- ---------------------------------------------------------------------------------------------
 -- Tooltips
@@ -1134,6 +1328,255 @@ me.AddTooltipLines("unit", function(lines, data)
         lines.Row("You're", text, { r, g, b })
     end
 end)
+
+-- ---------------------------------------------------------------------------------------------
+-- The live preview at the top of the settings page. Chips at its top right switch between the
+-- pieces, so each can be designed without moving the settings window off the real one:
+--   * Nameplates: three sample plates (safe, close, inside) with the marker as the settings draw it;
+--   * Arrow: you, and the arrow (or glow) toward the mob you'd pull;
+--   * Nearby: the Nearby window with sample rows;
+--   * Warning: the warning in big letters and the screen's edge glow.
+-- It redraws as a setting changes. Clicking a piece jumps to its settings.
+-- ---------------------------------------------------------------------------------------------
+local SAMPLES = {
+    { name = "Defias Overseer", state = "SAFE", short = "32-35", radius = 20, minD = 32, maxD = 35 },
+    { name = "Riverpaw Gnoll", state = "CAUTION", short = "22-25", radius = 20, minD = 22, maxD = 25 },
+    { name = "Murloc Tidehunter", state = "DANGER", short = "12-15", radius = 20, minD = 12, maxD = 15 },
+}
+local function BuildSample(strip)
+    local frame = CreateFrame("Frame", nil, strip)
+    local sampleRows = {}
+    for i, def in ipairs(SAMPLES) do
+        local bar = API.Bar and API.Bar(frame) or CreateFrame("StatusBar", nil, frame)
+        bar:SetSize(150, 12)
+        bar:SetMinMaxValues(0, 1)
+        bar:SetValue(1)
+        if not API.Bar then bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8") end
+        bar:SetStatusBarColor(.78, .22, .18)
+        local back = bar:CreateTexture(nil, "BACKGROUND")
+        back:SetAllPoints(bar)
+        back:SetColorTexture(0, 0, 0, .5)
+        local name = API.Text(bar, "small", "CENTER")
+        name:SetPoint("BOTTOM", bar, "TOP", 0, 2)
+        name:SetText(def.name)
+        -- A marker built as on a real plate (Mark), held by the sample bar.
+        local m = bar:CreateTexture(nil, "OVERLAY", nil, 4)
+        m.holder = bar
+        m.mask = bar:CreateMaskTexture()
+        m.mask:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        m.mask:SetAllPoints(m)
+        m.masked = false
+        m.glow = bar:CreateTexture(nil, "OVERLAY", nil, 3)
+        m.glow:SetTexture(DUI_MEDIA .. "glow.png")
+        m.glow:SetBlendMode("ADD")
+        m.glow:SetPoint("CENTER", m, "CENTER")
+        m.swords = bar:CreateTexture(nil, "OVERLAY", nil, 7)
+        m.swords:SetTexture(DUI_MEDIA .. "status-combat.png")
+        m.swords:SetPoint("CENTER", m, "CENTER")
+        m.swords:Hide()
+        m.text = bar:CreateFontString(nil, "OVERLAY")
+        TextFont(m.text)
+        sampleRows[i] = { bar = bar, m = m, def = def }
+    end
+    -- You, and the arrow toward the mob you're about to pull.
+    local you = frame:CreateTexture(nil, "BACKGROUND")
+    you:SetTexture(CIRCLE)
+    you:SetSize(46, 46)
+    you:SetVertexColor(1, 1, 1, .12)
+    local youText = API.Text(frame, "small", "CENTER")
+    youText:SetPoint("CENTER", you, "CENTER")
+    youText:SetText("You")
+    youText:SetAlpha(.6)
+    local arrow = frame:CreateTexture(nil, "OVERLAY")
+    arrow:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\pointer.png")
+    local glow = frame:CreateTexture(nil, "ARTWORK")
+    glow:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\pointer-glow.png")
+    glow:SetBlendMode("ADD")
+
+    -- The Nearby window, drawn: its skin, title and a row per sample.
+    local near = CreateFrame("Frame", nil, frame)
+    near:SetSize(RADAR_W, PAD * 2 + HEAD_H + 3 * ROW_H)
+    pcall(API.Skin, near, { window = true })
+    local nearTitle = API.Text(near, "small", "LEFT")
+    nearTitle:SetPoint("TOPLEFT", PAD, -PAD)
+    nearTitle:SetText("Nearby")
+    local NEAR_ROWS = { { "58", 2, "+12 yd" }, { "59|cffffd100+|r", 3, "+2 yd" }, { "60", 1, "PULL" } }   -- level, sample, gap
+    local nearRows = {}
+    for i, def in ipairs(NEAR_ROWS) do
+        local r = CreateFrame("Frame", nil, near)
+        r:SetHeight(ROW_H)
+        r:SetPoint("TOPLEFT", near, "TOPLEFT", PAD, -(PAD + HEAD_H + (i - 1) * ROW_H))
+        r:SetPoint("RIGHT", near, "RIGHT", -PAD, 0)
+        r.dot = r:CreateTexture(nil, "ARTWORK")
+        r.dot:SetSize(10, 10)
+        r.dot:SetPoint("LEFT", 2, 0)
+        r.mask = r:CreateMaskTexture()
+        r.mask:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        r.mask:SetAllPoints(r.dot)
+        r.dot:AddMaskTexture(r.mask)
+        r.dot:SetAlpha(ORB_ALPHA)
+        r.gap = API.Text(r, "small", "RIGHT")
+        r.gap:SetPoint("RIGHT", 0, 0)
+        r.gap:SetWidth(56)
+        r.level = API.Text(r, "small", "LEFT")
+        r.level:SetPoint("LEFT", r.dot, "RIGHT", 6, 0)
+        r.level:SetWidth(30)
+        r.level:SetText(def[1])
+        r.name = API.Text(r, "small", "LEFT")
+        r.name:SetPoint("LEFT", r.level, "RIGHT", 2, 0)
+        r.name:SetText(SAMPLES[def[2]].name)
+        r.def = def
+        nearRows[i] = r
+    end
+    -- The warning and the edge glow, on a dark stand-in for the screen.
+    local screenBox = CreateFrame("Frame", nil, frame)
+    local screenBack = screenBox:CreateTexture(nil, "BACKGROUND")
+    screenBack:SetAllPoints()
+    screenBack:SetColorTexture(0, 0, 0, .35)
+    local screenEdge = screenBox:CreateTexture(nil, "ARTWORK")
+    screenEdge:SetAllPoints()
+    screenEdge:SetTexture("Interface\\AddOns\\" .. ADDON .. "\\media\\edge.png")
+    screenEdge:SetBlendMode("ADD")
+    local callout = CreateFrame("Frame", nil, screenBox)
+    callout:SetSize(260, 52)
+    callout:SetPoint("CENTER")
+    local callBig = API.Text(callout, "title", "CENTER")
+    callBig:SetPoint("TOP", 0, 0)
+    local callName = API.Text(callout, "body", "LEFT")
+    callName:SetPoint("TOP", callBig, "BOTTOM", 14, -4)
+    local callLevel = API.Text(callout, "body", "RIGHT")
+    callLevel:SetPoint("RIGHT", callName, "LEFT", -6, 0)
+    local callOff = API.Text(screenBox, "small", "CENTER")
+    callOff:SetPoint("CENTER")
+
+    local view = "plates"
+    local VIEWS = { { "warning", "Warning" }, { "nearby", "Nearby" }, { "arrow", "Arrow" }, { "plates", "Nameplates" } }
+    local sample = { frame = frame, viewsExclusive = true }
+    -- The chips run right to left: drawn last first, so they read Nameplates, Arrow, Nearby, Warning.
+    function sample.Views()
+        local out = {}
+        for _, v in ipairs(VIEWS) do out[#out + 1] = { key = v[1], label = v[2], on = view == v[1] } end
+        return out
+    end
+    function sample.SetView(key, on)
+        for _, v in ipairs(VIEWS) do if on and v[1] == key then view = key end end
+    end
+    function sample.View() return view end
+    function sample.Parts()
+        if view == "nearby" then
+            return { { region = near, label = "Nearby window", keys = { "radar", "radarCount", "radarSort", "radarHideEmpty", "radarFly", "nearbyFade.mode" } } }
+        elseif view == "warning" then
+            return { { region = callout, label = "Warning", keys = { "callout", "screenEdge", "edgeStrength", "edgeWhere", "procFlare", "sound", "soundKind", "combatWarn" } } }
+        elseif view == "arrow" then
+            return { { region = you, label = "Arrow", keys = { "pointer", "pointerLook", "pointerGap", "pointerSize" } } }
+        end
+        local parts = {}
+        for _, r in ipairs(sampleRows) do
+            parts[#parts + 1] = { region = r.bar, label = "Marker", keys = { "plates", "plateStyle", "plateSize", "plateGap", "plateSide", "plateText", "hideSafe", "growClose", "pulse", "palette" } }
+        end
+        return parts
+    end
+
+    local function DrawNearby(w)
+        local C = API.Colors()
+        local shown = math.min(#nearRows, tonumber(Get("radarCount")) or 3)
+        for i, r in ipairs(nearRows) do
+            local d = SAMPLES[r.def[2]]
+            local cr, cg, cb = StateColor(d.state, d.radius, d.minD, d.maxD)
+            r.dot:SetColorTexture(cr, cg, cb, 1)
+            r.name:SetTextColor(C.TEXT[1], C.TEXT[2], C.TEXT[3])
+            r.gap:SetText(r.def[3])
+            r.gap:SetTextColor(cr, cg, cb)
+            r:SetShown(i <= shown)
+        end
+        local nh = PAD * 2 + HEAD_H + shown * ROW_H
+        near:SetSize(RADAR_W, nh)
+        near:ClearAllPoints()
+        near:SetPoint("TOP", frame, "TOP", 0, -10)
+        near:SetShown(Get("radar") ~= false)
+        frame:SetSize(w, nh + 20)
+        return nh + 20
+    end
+    local function DrawWarning(w)
+        local h = 150
+        screenBox:SetSize(math.min(w - 20, 460), h - 10)
+        screenBox:ClearAllPoints()
+        screenBox:SetPoint("TOP", frame, "TOP", 0, -5)
+        local r, g, b = StateColor("DANGER")
+        screenEdge:SetVertexColor(r, g, b)
+        screenEdge:SetAlpha((tonumber(Get("edgeStrength")) or 60) / 100)
+        screenEdge:SetShown(Get("screenEdge") and true or false)
+        callout:SetShown(Get("callout") and true or false)
+        callBig:SetText("PULL")
+        callBig:SetTextColor(r, g, b)
+        callLevel:SetText("|cffffd10059+|r")
+        callName:SetText(SAMPLES[3].name)
+        local C = API.Colors()
+        callName:SetTextColor(C.TEXT[1], C.TEXT[2], C.TEXT[3])
+        callOff:SetShown(not Get("callout") and not Get("screenEdge"))
+        callOff:SetText("The warning and the edge glow are both off.")
+        frame:SetSize(w, h)
+        return h
+    end
+
+    function sample.Refresh(width)
+        local w = (type(width) == "number" and width > 0) and width or 520
+        local onPlates, arrowView = view == "plates", view == "arrow"
+        near:SetShown(view == "nearby")
+        screenBox:SetShown(view == "warning")
+        if view == "nearby" then
+            for _, r in ipairs(sampleRows) do r.bar:Hide() end
+            you:Hide(); youText:Hide(); arrow:Hide(); glow:Hide()
+            return DrawNearby(w)
+        elseif view == "warning" then
+            for _, r in ipairs(sampleRows) do r.bar:Hide() end
+            you:Hide(); youText:Hide(); arrow:Hide(); glow:Hide()
+            return DrawWarning(w)
+        end
+        local h = 150
+        frame:SetSize(w, h)
+        -- Nameplates: the three in the middle. Arrow: you, and the plate it points at.
+        local left = onPlates and (w / 2 - 75) or math.max(90, w / 2 - 230)
+        you:SetShown(arrowView); youText:SetShown(arrowView)
+        for i, r in ipairs(sampleRows) do
+            local d = r.def
+            r.bar:SetShown(onPlates or i == 3)
+            r.bar:ClearAllPoints()
+            r.bar:SetPoint("TOPLEFT", frame, "TOPLEFT", left, -18 - (i - 1) * 44)
+            local m = r.m
+            m.state, m.grow, m.short = nil, nil, nil
+            Layout(r.bar, m)
+            local hidden = not Get("plates") or (Get("hideSafe") and d.state == "SAFE")
+            if hidden then
+                m:Hide(); m.glow:Hide(); m.text:Hide()
+            else
+                Paint(r.bar, m, d.state, d.short, false, StateColor(d.state, d.radius, d.minD, d.maxD))
+            end
+        end
+        you:ClearAllPoints()
+        you:SetPoint("CENTER", frame, "TOPLEFT", left + 360, -h / 2)
+        arrow:Hide(); glow:Hide()
+        if arrowView and Get("pointer") then
+            local ax, ay = left + 360, -h / 2
+            local tx, ty = left + 75, -18 - 2 * 44 - 6
+            local a = atan2(ty - ay, tx - ax)
+            local look, size = Look(), (tonumber(Get("pointerSize")) or DEFAULTS.pointerSize) * .8
+            local ring = 34   -- a small stand-in for the ring around you
+            local function at(tex, radius, tw, hh)
+                tex:SetSize(tw, hh)
+                tex:ClearAllPoints()
+                tex:SetPoint("CENTER", frame, "TOPLEFT", ax + math.cos(a) * radius, ay + math.sin(a) * radius)
+                pcall(tex.SetRotation, tex, a - math.pi / 2)
+                tex:SetVertexColor(StateColor("DANGER"))
+                tex:Show()
+            end
+            if look ~= "glow" then at(arrow, ring + (tonumber(Get("pointerGap")) or DEFAULTS.pointerGap) * .5, size, size) end
+            if look ~= "arrow" then at(glow, ring, size * 4, size * 2) end
+        end
+        return h
+    end
+    return sample
+end
 
 -- ---------------------------------------------------------------------------------------------
 -- Settings
@@ -1164,7 +1607,10 @@ DUI:RegisterModule(ADDON, {
     end,
     OnSettingChanged = function() Refresh() end,
     options = { pages = {
-        { id = "main", label = "Pull Range",
+        { id = "main", label = "Pull Range", sample = BuildSample,
+          -- The page header's Test frame switch: the Nearby window, the warning and the arrow on
+          -- screen with samples.
+          preview = { "plugin." .. ADDON .. ".pull" },
           desc = "How close you can get to a mob before it attacks.",
           groups = {
             { label = "Nameplates", switch = "plates", items = {
@@ -1243,6 +1689,16 @@ DUI:RegisterModule(ADDON, {
                 { type = "toggle", key = "growClose", label = "Bigger marker when close",
                   desc = "The nameplate marker grows in yellow, more in red.",
                   hidden = function(get) return not get("plates") or get("plateStyle") == "bar" end },
+                { type = "toggle", key = "pointer", label = "Point toward the mob",
+                  desc = "Around your character, toward the mob you're about to pull: on Healer Auras' ring when it's on, else around Daylight UI's proc alerts. It shows while the mob's nameplate is on screen." },
+                { type = "dropdown", key = "pointerLook", label = "Look",
+                  values = { both = "Arrow and glow", arrow = "Arrow", glow = "Glow on the ring" }, order = { "both", "arrow", "glow" },
+                  hidden = function(get) return not get("pointer") end },
+                { type = "slider", key = "pointerGap", label = "Arrow distance", min = -60, max = 120, step = 2, unit = "px",
+                  desc = "How far past Healer Auras' ring (or the circle around you) the arrow sits. The glow stays on the ring.",
+                  hidden = function(get) return not get("pointer") or get("pointerLook") == "glow" end },
+                { type = "slider", key = "pointerSize", label = "Size", min = 16, max = 48, step = 1, unit = "px",
+                  hidden = function(get) return not get("pointer") end },
                 { type = "toggle", key = "procFlare", label = "Proc Alert flare when inside",
                   desc = "Daylight UI's Proc Alert flare around your character. Needs Proc Alerts on." },
                 { type = "dropdown", key = "combatWarn", label = "In a fight",
@@ -1290,6 +1746,18 @@ local function DebugRange(unit)
     Say("debug: spells: " .. (#parts > 0 and table.concat(parts, ", ") or "none for this class"))
     local minD, _, _, text = Range(unit)
     Say("debug: shown as " .. (minD and tostring(text) or "unknown (no distance)"))
+    -- The arrow: what it needs, step by step (the mob's state, the gates, its plate, your spot).
+    local state, _, _, _, _, _, aggressive, _, fighting = Read(unit)
+    Say(("debug: target %s | aggressive %s | fighting %s | allowed now %s | paused %s"):format(
+        tostring(state), tostring(aggressive), tostring(fighting), tostring(CloseAllowed(state)), tostring(Paused())))
+    local px, py, why, tried = PlateCenter(unit)
+    local anchor, r = CharacterSpot()
+    local ax, ay = Center(anchor)
+    local okN, name = pcall(function() return anchor:GetName() end)
+    local e = Closest(Gather())
+    Say(("debug: arrow %s (%s) | plate at %s (%s frames tried) | around %s r %s at %s | closest %s %s"):format(
+        tostring(Get("pointer")), Look(), px and ("%d,%d"):format(px, py) or tostring(why), tostring(tried or 0), okN and tostring(name) or "?", tostring(r),
+        ax and ("%d,%d"):format(ax, ay) or "none", e and tostring(e.unit) or "none", e and tostring(e.state) or ""))
 end
 local okCmd, cmd = pcall(me.RegisterCommand, "pull", function(rest)
     local word = (type(rest) == "string" and rest or ""):lower():match("^%s*(%S*)")
